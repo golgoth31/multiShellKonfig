@@ -1,6 +1,7 @@
 package konfig
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"testing"
@@ -61,6 +62,88 @@ func TestGenerateRejectsMissingCluster(t *testing.T) {
 	k := &Konfig{FileID: "valid-id", Content: content}
 	if _, _, err := k.Generate("test", t.TempDir()); err == nil {
 		t.Fatal("expected missing cluster error")
+	}
+}
+
+func TestGenerateRejectsInvalidSourceNamespace(t *testing.T) {
+	content := &kubeClientConfig.Config{
+		Contexts: []kubeClientConfig.NamedContext{{
+			Name: "test", Context: kubeClientConfig.Context{Namespace: "../outside", AuthInfo: "user", Cluster: "cluster"},
+		}},
+		AuthInfos: []kubeClientConfig.NamedAuthInfo{{Name: "user"}},
+		Clusters:  []kubeClientConfig.NamedCluster{{Name: "cluster"}},
+	}
+	k := &Konfig{FileID: "valid-id", Content: content}
+	if _, _, err := k.Generate("test", t.TempDir()); err == nil {
+		t.Fatal("expected invalid source namespace rejection")
+	}
+}
+
+func TestGenerateRejectsExecWithoutOptIn(t *testing.T) {
+	content := &kubeClientConfig.Config{
+		Contexts: []kubeClientConfig.NamedContext{{
+			Name: "test", Context: kubeClientConfig.Context{AuthInfo: "user", Cluster: "cluster"},
+		}},
+		AuthInfos: []kubeClientConfig.NamedAuthInfo{{
+			Name: "user", AuthInfo: kubeClientConfig.AuthInfo{Exec: &kubeClientConfig.ExecConfig{Command: "/bin/sh"}},
+		}},
+		Clusters: []kubeClientConfig.NamedCluster{{Name: "cluster"}},
+	}
+	k := &Konfig{FileID: "valid-id", Content: content}
+	if _, _, err := k.Generate("test", t.TempDir()); err == nil {
+		t.Fatal("expected exec opt-in rejection")
+	}
+}
+
+func TestGenerateWithOptionsAllowsExec(t *testing.T) {
+	content := &kubeClientConfig.Config{
+		Contexts: []kubeClientConfig.NamedContext{{
+			Name: "test", Context: kubeClientConfig.Context{AuthInfo: "user", Cluster: "cluster"},
+		}},
+		AuthInfos: []kubeClientConfig.NamedAuthInfo{{
+			Name: "user", AuthInfo: kubeClientConfig.AuthInfo{Exec: &kubeClientConfig.ExecConfig{Command: "/bin/sh"}},
+		}},
+		Clusters: []kubeClientConfig.NamedCluster{{Name: "cluster"}},
+	}
+	k := &Konfig{FileID: "valid-id", Content: content}
+	_, data, err := k.GenerateWithOptions("test", t.TempDir(), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var generated kubeClientConfig.Config
+	if err := json.Unmarshal(data, &generated); err != nil {
+		t.Fatal(err)
+	}
+	if generated.AuthInfos[0].AuthInfo.Exec == nil {
+		t.Fatal("exec credentials were not preserved with explicit opt-in")
+	}
+}
+
+func TestGenerateInlinesTokenFile(t *testing.T) {
+	base := t.TempDir()
+	if err := os.WriteFile(filepath.Join(base, "token"), []byte("secret"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	content := &kubeClientConfig.Config{
+		Contexts: []kubeClientConfig.NamedContext{{
+			Name: "test", Context: kubeClientConfig.Context{AuthInfo: "user", Cluster: "cluster"},
+		}},
+		AuthInfos: []kubeClientConfig.NamedAuthInfo{{
+			Name: "user", AuthInfo: kubeClientConfig.AuthInfo{TokenFile: "token"},
+		}},
+		Clusters: []kubeClientConfig.NamedCluster{{Name: "cluster"}},
+	}
+	k := &Konfig{FileID: "valid-id", FilePath: filepath.Join(base, "config"), Content: content}
+	_, data, err := k.Generate("test", t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var generated kubeClientConfig.Config
+	if err := json.Unmarshal(data, &generated); err != nil {
+		t.Fatal(err)
+	}
+	if generated.AuthInfos[0].AuthInfo.TokenFile != "" || generated.AuthInfos[0].AuthInfo.Token != "secret" {
+		t.Fatalf("token file was not inlined: %#v", generated.AuthInfos[0].AuthInfo)
 	}
 }
 

@@ -44,6 +44,8 @@ var (
 		Run: func(cmd *cobra.Command, args []string) {
 			nsObj, err := namespace.New(os.Getenv("KUBECONFIG"))
 			cobra.CheckErr(err)
+			allowExec, err := cmd.Flags().GetBool("allow-exec")
+			cobra.CheckErr(err)
 
 			nsObj.MskReqID = os.Getenv("MSK_REQID")
 			if !noID && nsObj.MskReqID == "" {
@@ -54,8 +56,6 @@ var (
 			if len(args) == 1 {
 				localNamespace = args[0]
 			} else {
-				allowExec, err := cmd.Flags().GetBool("allow-exec")
-				cobra.CheckErr(err)
 				currentNs, namespaceList, err := nsObj.GetNsList(cmd.Context(), allowExec)
 				cobra.CheckErr(err)
 
@@ -84,6 +84,9 @@ var (
 			kubeConfigPath := nsObj.CurKubeConfig
 			if strings.HasPrefix(kubeConfigPath, "~/") {
 				kubeConfigPath = filepath.Join(homedir, kubeConfigPath[2:])
+			}
+			if err := konfig.SanitizeV1Config(kubeConfig, filepath.Dir(kubeConfigPath), allowExec); err != nil {
+				cobra.CheckErr(err)
 			}
 			filePath, err := securefs.SecureJoin(filepath.Dir(kubeConfigPath), localNamespace+".yaml")
 			cobra.CheckErr(err)

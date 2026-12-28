@@ -1,6 +1,6 @@
 # Spécification de conception — Durcissement du CLI multiShellKonfig
 
-Date : 2026-12-28  
+Date : 2026-12-28
 Statut : En revue
 
 ## Contexte et objectifs

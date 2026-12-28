@@ -3,10 +3,24 @@ package konfig
 import (
 	"context"
 	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 )
+
+func TestGetNSListRejectsZeroByteConfig(t *testing.T) {
+	filename := filepath.Join(t.TempDir(), "config")
+	if err := os.WriteFile(filename, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := GetNSList(context.Background(), filename, false); err == nil {
+		t.Fatal("expected zero-byte config error")
+	}
+}
 
 func TestGetNSListRejectsMissingCurrentContext(t *testing.T) {
 	filename := filepath.Join(t.TempDir(), "config")
@@ -15,6 +29,120 @@ func TestGetNSListRejectsMissingCurrentContext(t *testing.T) {
 	}
 	if _, _, err := GetNSList(context.Background(), filename, false); err == nil {
 		t.Fatal("expected missing current context error")
+	}
+}
+
+func newNamespaceServer(t *testing.T) (*httptest.Server, *atomic.Int32) {
+	t.Helper()
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		requests.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"kind":"NamespaceList","apiVersion":"v1","metadata":{},"items":[]}`))
+	}))
+	t.Cleanup(server.Close)
+	return server, &requests
+}
+
+func TestGetNSListRejectsOutsideTokenFile(t *testing.T) {
+	server, requests := newNamespaceServer(t)
+	outside := filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(outside, []byte("secret"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	filename := filepath.Join(t.TempDir(), "config")
+	content := fmt.Sprintf(`apiVersion: v1
+kind: Config
+current-context: test
+contexts:
+- name: test
+  context:
+    cluster: cluster
+    user: user
+clusters:
+- name: cluster
+  cluster:
+    server: %s
+users:
+- name: user
+  user:
+    tokenFile: %s
+`, server.URL, outside)
+	if err := os.WriteFile(filename, []byte(content), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := GetNSList(context.Background(), filename, false); err == nil {
+		t.Fatal("expected outside token file rejection")
+	}
+	if requests.Load() != 0 {
+		t.Fatal("network request occurred before credential validation")
+	}
+}
+
+func TestGetNSListInlinesRelativeTokenFile(t *testing.T) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer secret" {
+			t.Errorf("unexpected authorization header %q", r.Header.Get("Authorization"))
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"kind":"NamespaceList","apiVersion":"v1","metadata":{},"items":[]}`))
+	}))
+	defer server.Close()
+	base := t.TempDir()
+	if err := os.WriteFile(filepath.Join(base, "token"), []byte("secret"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	filename := filepath.Join(base, "config")
+	content := fmt.Sprintf(`apiVersion: v1
+kind: Config
+current-context: test
+contexts:
+- name: test
+  context:
+    cluster: cluster
+    user: user
+clusters:
+- name: cluster
+  cluster:
+    server: %s
+    insecure-skip-tls-verify: true
+users:
+- name: user
+  user:
+    tokenFile: token
+`, server.URL)
+	if err := os.WriteFile(filename, []byte(content), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := GetNSList(context.Background(), filename, false); err != nil {
+		t.Fatalf("relative token file rejected: %v", err)
+	}
+}
+
+func TestGetNSListAllowsAnonymousConfig(t *testing.T) {
+	server, requests := newNamespaceServer(t)
+	filename := filepath.Join(t.TempDir(), "config")
+	content := fmt.Sprintf(`apiVersion: v1
+kind: Config
+current-context: test
+contexts:
+- name: test
+  context:
+    cluster: cluster
+    namespace: default
+clusters:
+- name: cluster
+  cluster:
+    server: %s
+`, server.URL)
+	if err := os.WriteFile(filename, []byte(content), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := GetNSList(context.Background(), filename, false); err != nil {
+		t.Fatalf("anonymous config rejected: %v", err)
+	}
+	if requests.Load() != 1 {
+		t.Fatalf("expected one request, got %d", requests.Load())
 	}
 }
 
@@ -46,5 +174,49 @@ users:
 	_, _, err := GetNSList(context.Background(), filename, false)
 	if !errors.Is(err, errExecPluginDisabled) {
 		t.Fatalf("expected errExecPluginDisabled, got %v", err)
+	}
+}
+
+func TestGetNSListExecOptInControlsProcess(t *testing.T) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"kind":"NamespaceList","apiVersion":"v1","metadata":{},"items":[]}`))
+	}))
+	defer server.Close()
+	marker := filepath.Join(t.TempDir(), "executed")
+	filename := filepath.Join(t.TempDir(), "config")
+	content := fmt.Sprintf(`apiVersion: v1
+kind: Config
+current-context: test
+contexts:
+- name: test
+  context:
+    cluster: cluster
+    user: user
+clusters:
+- name: cluster
+  cluster:
+    server: %s
+    insecure-skip-tls-verify: true
+users:
+- name: user
+  user:
+    exec:
+      apiVersion: client.authentication.k8s.io/v1beta1
+      command: /usr/bin/touch
+      args: [%q]
+`, server.URL, marker)
+	if err := os.WriteFile(filename, []byte(content), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := GetNSList(context.Background(), filename, false); !errors.Is(err, errExecPluginDisabled) {
+		t.Fatalf("expected exec opt-in error, got %v", err)
+	}
+	if _, err := os.Stat(marker); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("exec plugin ran without opt-in: %v", err)
+	}
+	_, _, _ = GetNSList(context.Background(), filename, true)
+	if _, err := os.Stat(marker); err != nil {
+		t.Fatalf("exec plugin did not run with opt-in: %v", err)
 	}
 }

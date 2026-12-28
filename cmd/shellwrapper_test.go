@@ -38,6 +38,7 @@ fi
     printf '%s\n' "$arg"
   done
 } > "$ARGS_FILE"
+printf 'KUBECONFIGTOUSE:/tmp/new config' > "$REQUEST_FILE"
 exit 42
 `
 			if err := os.WriteFile(filepath.Join(fakeBin, "msk-bin"), []byte(fakeScript), 0700); err != nil {
@@ -53,11 +54,15 @@ exit 42
 				t.Fatal(err)
 			}
 			argsFile := filepath.Join(dir, "args")
-			command := exec.Command(shellName, "-c", `source "$1"; msk "arg with spaces"`, "shell", wrapperPath)
+			statusFile := filepath.Join(dir, "status")
+			kubeconfigFile := filepath.Join(dir, "kubeconfig")
+			command := exec.Command(shellName, "-c", `source "$1"; msk "arg with spaces"; msk_status=$?; printf '%s\n' "$msk_status" > "$STATUS_FILE"; printf '%s' "$KUBECONFIG" > "$KUBE_OUT"; exit "$msk_status"`, "shell", wrapperPath)
 			command.Env = append(os.Environ(),
 				"PATH="+fakeBin+string(os.PathListSeparator)+os.Getenv("PATH"),
 				"REQUEST_FILE="+requestFile,
 				"ARGS_FILE="+argsFile,
+				"STATUS_FILE="+statusFile,
+				"KUBE_OUT="+kubeconfigFile,
 			)
 			var output bytes.Buffer
 			command.Stdout = &output
@@ -73,6 +78,20 @@ exit 42
 			}
 			if string(content) != "1\narg with spaces\n" {
 				t.Fatalf("arguments changed: %q", content)
+			}
+			status, readErr := os.ReadFile(statusFile)
+			if readErr != nil {
+				t.Fatal(readErr)
+			}
+			if string(status) != "42\n" {
+				t.Fatalf("unexpected wrapper status %q", status)
+			}
+			kubeconfig, readErr := os.ReadFile(kubeconfigFile)
+			if readErr != nil {
+				t.Fatal(readErr)
+			}
+			if string(kubeconfig) != "/tmp/new config" {
+				t.Fatalf("KUBECONFIG was not updated: %q", kubeconfig)
 			}
 		})
 	}

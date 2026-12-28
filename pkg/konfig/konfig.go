@@ -47,11 +47,7 @@ func (k *Konfig) readExternalData(fileDataPath string) ([]byte, error) {
 	if strings.HasPrefix(filePath, "~/") {
 		filePath = filepath.Join(homedir, filePath[2:])
 	}
-	resolved, err := securefs.ResolveExistingWithin(filepath.Dir(filePath), fileDataPath)
-	if err != nil {
-		return nil, err
-	}
-	fileContent, err := os.ReadFile(resolved)
+	fileContent, err := securefs.ReadFileWithin(filepath.Dir(filePath), fileDataPath)
 	if err != nil {
 		log.Debug().Err(err).Msg("unable to read file")
 		return nil, err
@@ -59,8 +55,13 @@ func (k *Konfig) readExternalData(fileDataPath string) ([]byte, error) {
 	return fileContent, nil
 }
 
-// Generate builds a kubeconfig containing only the selected context and its dependencies.
+// Generate builds a kubeconfig without allowing exec credential plugins.
 func (k *Konfig) Generate(contextName, contextsPath string) (string, []byte, error) {
+	return k.GenerateWithOptions(contextName, contextsPath, false)
+}
+
+// GenerateWithOptions builds a kubeconfig and optionally preserves exec credentials.
+func (k *Konfig) GenerateWithOptions(contextName, contextsPath string, allowExec bool) (string, []byte, error) {
 	if k == nil || k.Content == nil {
 		return "", nil, errors.New("kubeconfig content is nil")
 	}
@@ -80,6 +81,11 @@ func (k *Konfig) Generate(contextName, contextsPath string) (string, []byte, err
 	if !contextFound {
 		return "", nil, fmt.Errorf("context %q not found", contextName)
 	}
+	if localContext.Context.Namespace != "" {
+		if err := ValidateNamespace(localContext.Context.Namespace); err != nil {
+			return "", nil, err
+		}
+	}
 	localContext.Context.Namespace = ""
 
 	var auth kubeClientConfig.NamedAuthInfo
@@ -90,6 +96,17 @@ func (k *Konfig) Generate(contextName, contextsPath string) (string, []byte, err
 		}
 		auth = k.Content.AuthInfos[index]
 		authFound = true
+		if auth.AuthInfo.Exec != nil && !allowExec {
+			return "", nil, errors.New("exec credential plugin requires explicit opt-in")
+		}
+		if auth.AuthInfo.TokenFile != "" {
+			data, err := k.readExternalData(auth.AuthInfo.TokenFile)
+			if err != nil {
+				return "", nil, err
+			}
+			auth.AuthInfo.Token = string(data)
+			auth.AuthInfo.TokenFile = ""
+		}
 		if auth.AuthInfo.ClientCertificate != "" {
 			data, err := k.readExternalData(auth.AuthInfo.ClientCertificate)
 			if err != nil {

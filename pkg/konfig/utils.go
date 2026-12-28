@@ -57,7 +57,15 @@ var errExecPluginDisabled = errors.New("exec credential plugin requires --allow-
 
 // GetNSList lists namespaces with a bounded context and explicit exec opt-in.
 func GetNSList(ctx context.Context, currentKonfigFile string, allowExec bool) (string, []string, error) {
-	raw, err := clientcmd.LoadFromFile(currentKonfigFile)
+	configPath := currentKonfigFile
+	if strings.HasPrefix(configPath, "~/") {
+		homeDir, err := os.UserHomeDir()
+		if err != nil {
+			return "", nil, err
+		}
+		configPath = filepath.Join(homeDir, configPath[2:])
+	}
+	raw, err := clientcmd.LoadFromFile(configPath)
 	if err != nil {
 		return "", nil, err
 	}
@@ -65,12 +73,11 @@ func GetNSList(ctx context.Context, currentKonfigFile string, allowExec bool) (s
 	if !ok || current == nil {
 		return "", nil, fmt.Errorf("current context %q not found", raw.CurrentContext)
 	}
-	auth, ok := raw.AuthInfos[current.AuthInfo]
-	if !ok || auth == nil {
-		return "", nil, fmt.Errorf("auth info %q not found", current.AuthInfo)
-	}
-	if auth.Exec != nil && !allowExec {
+	if auth := raw.AuthInfos[current.AuthInfo]; auth != nil && auth.Exec != nil && !allowExec {
 		return "", nil, errExecPluginDisabled
+	}
+	if err := sanitizeClientConfig(raw, configPath, raw.CurrentContext); err != nil {
+		return "", nil, err
 	}
 	restConfig, err := clientcmd.NewDefaultClientConfig(*raw, &clientcmd.ConfigOverrides{}).ClientConfig()
 	if err != nil {
