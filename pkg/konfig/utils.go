@@ -2,13 +2,11 @@ package konfig
 
 import (
 	"context"
-	"errors"
-	"io/fs"
 	"os"
-	"path"
 	"path/filepath"
 	"strings"
 
+	"github.com/golgoth31/multiShellKonfig/internal/securefs"
 	"github.com/rs/zerolog/log"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
@@ -41,26 +39,15 @@ func Load(filePath, homeDir string) (*kubeClientConfig.Config, error) {
 }
 
 func SaveContextFile(fileName string, fileData []byte) error {
-	// create directory for cluster:auth tupple
-	if _, err := os.Stat(path.Dir(fileName)); err != nil {
-		if errors.Is(err, fs.ErrNotExist) {
-			if errMkdir := os.MkdirAll(path.Dir(fileName), dirPerm); errMkdir != nil {
-				return errMkdir
-			}
-		}
-	}
-
-	lastNS := strings.TrimSuffix(path.Base(fileName), filepath.Ext(fileName))
-
-	if err := os.WriteFile(fileName, fileData, filePerm); err != nil {
+	if err := securefs.EnsureDir(filepath.Dir(fileName)); err != nil {
 		return err
 	}
-
-	if err := os.WriteFile(path.Dir(fileName)+"/last-namespace", []byte(lastNS), filePerm); err != nil {
+	lastNS := strings.TrimSuffix(filepath.Base(fileName), filepath.Ext(fileName))
+	if err := securefs.WriteFileAtomic(fileName, fileData, filePerm); err != nil {
 		return err
 	}
-
-	return nil
+	lastNSPath := filepath.Join(filepath.Dir(fileName), "last-namespace")
+	return securefs.WriteFileAtomic(lastNSPath, []byte(lastNS), filePerm)
 }
 
 func GetNSList(currentKonfigFile string) (string, []string, error) {

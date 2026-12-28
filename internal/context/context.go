@@ -1,6 +1,7 @@
 package context
 
 import (
+	"errors"
 	"fmt"
 	"sort"
 
@@ -71,4 +72,16 @@ func (ctx *Context) GetContextList() ([]string, error) {
 	}
 
 	return contextListString, nil
+}
+
+// ResolveContext resolves a display selection without splitting on '@'.
+func (ctx *Context) ResolveContext(selection string) (*konfig.Konfig, string, error) {
+	for _, unit := range ctx.KonfigList {
+		for _, candidate := range unit.Content.Contexts {
+			if fmt.Sprintf("%s@%s", candidate.Name, unit.FilePath) == selection {
+				return unit, candidate.Name, nil
+			}
+		}
+	}
+	return nil, "", errors.New("context not found")
 }
