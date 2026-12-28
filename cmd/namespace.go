@@ -5,10 +5,13 @@ package cmd
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
-	"path"
+	"path/filepath"
+	"strings"
 
 	"github.com/golgoth31/multiShellKonfig/internal/namespace"
+	"github.com/golgoth31/multiShellKonfig/internal/securefs"
 	"github.com/golgoth31/multiShellKonfig/pkg/konfig"
 	"github.com/golgoth31/multiShellKonfig/pkg/shell"
 	"github.com/rs/zerolog/log"
@@ -29,22 +32,14 @@ var (
 			if err != nil {
 				return []string{}, cobra.ShellCompDirectiveError
 			}
-
-			_, output, err := nsObj.GetNsList()
+			currentNs, err := nsObj.CurrentNamespace()
 			if err != nil {
 				return []string{}, cobra.ShellCompDirectiveError
 			}
-
-			if len(args) != 0 {
-				for _, ns := range output {
-					if ns == args[0] {
-						output = []string{
-							ns,
-						}
-					}
-				}
+			if currentNs == "" || !strings.HasPrefix(currentNs, toComplete) {
+				return []string{}, cobra.ShellCompDirectiveNoFileComp
 			}
-			return output, cobra.ShellCompDirectiveNoFileComp
+			return []string{currentNs}, cobra.ShellCompDirectiveNoFileComp
 		},
 		Run: func(cmd *cobra.Command, args []string) {
 			nsObj, err := namespace.New(os.Getenv("KUBECONFIG"))
@@ -59,37 +54,51 @@ var (
 			if len(args) == 1 {
 				localNamespace = args[0]
 			} else {
-				currentNs, namespaceList, errNamespaceList := nsObj.GetNsList()
-				cobra.CheckErr(errNamespaceList)
+				allowExec, err := cmd.Flags().GetBool("allow-exec")
+				cobra.CheckErr(err)
+				currentNs, namespaceList, err := nsObj.GetNsList(cmd.Context(), allowExec)
+				cobra.CheckErr(err)
 
-				ns, errNs := shell.LoadList("namespace", currentNs, namespaceList)
-				cobra.CheckErr(errNs)
-
+				ns, err := shell.LoadList("namespace", currentNs, namespaceList)
+				cobra.CheckErr(err)
 				localNamespace = ns
+			}
+			if err := konfig.ValidateNamespace(localNamespace); err != nil {
+				cobra.CheckErr(err)
 			}
 
 			kubeConfig, err := konfig.Load(nsObj.CurKubeConfig, homedir)
 			cobra.CheckErr(err)
+			currentContextIndex := -1
+			for index := range kubeConfig.Contexts {
+				if kubeConfig.Contexts[index].Name == kubeConfig.CurrentContext {
+					currentContextIndex = index
+					break
+				}
+			}
+			if currentContextIndex < 0 {
+				cobra.CheckErr(fmt.Errorf("current context %q not found", kubeConfig.CurrentContext))
+			}
+			kubeConfig.Contexts[currentContextIndex].Context.Namespace = localNamespace
 
-			kubeConfig.Contexts[0].Context.Namespace = localNamespace
-
-			filePath := path.Dir(nsObj.CurKubeConfig) + "/" + localNamespace + ".yaml"
+			kubeConfigPath := nsObj.CurKubeConfig
+			if strings.HasPrefix(kubeConfigPath, "~/") {
+				kubeConfigPath = filepath.Join(homedir, kubeConfigPath[2:])
+			}
+			filePath, err := securefs.SecureJoin(filepath.Dir(kubeConfigPath), localNamespace+".yaml")
+			cobra.CheckErr(err)
 
 			fileData, err := json.Marshal(kubeConfig)
 			cobra.CheckErr(err)
-
-			err = konfig.SaveContextFile(filePath, fileData)
-			cobra.CheckErr(err)
+			if err := konfig.SaveContextFile(filePath, fileData); err != nil {
+				cobra.CheckErr(err)
+			}
 
 			log.Debug().Msg("KUBECONFIGTOUSE:" + filePath)
-
 			if !noID {
-				err = os.WriteFile(
-					nsObj.MskReqID,
-					[]byte("KUBECONFIGTOUSE:"+filePath),
-					filePerm,
-				)
-				cobra.CheckErr(err)
+				if err := os.WriteFile(nsObj.MskReqID, []byte("KUBECONFIGTOUSE:"+filePath), filePerm); err != nil {
+					cobra.CheckErr(err)
+				}
 			} else {
 				log.Info().Msg("KUBECONFIGTOUSE:" + filePath)
 			}
@@ -98,5 +107,6 @@ var (
 )
 
 func init() {
+	namespaceCmd.Flags().Bool("allow-exec", false, "allow Kubernetes exec credential plugins")
 	rootCmd.AddCommand(namespaceCmd)
 }

@@ -2,9 +2,12 @@ package konfig
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/golgoth31/multiShellKonfig/internal/securefs"
 	"github.com/rs/zerolog/log"
@@ -50,44 +53,43 @@ func SaveContextFile(fileName string, fileData []byte) error {
 	return securefs.WriteFileAtomic(lastNSPath, []byte(lastNS), filePerm)
 }
 
-func GetNSList(currentKonfigFile string) (string, []string, error) {
-	// read current context
-	currentKonfig, err := clientcmd.LoadFromFile(currentKonfigFile)
+var errExecPluginDisabled = errors.New("exec credential plugin requires --allow-exec")
+
+// GetNSList lists namespaces with a bounded context and explicit exec opt-in.
+func GetNSList(ctx context.Context, currentKonfigFile string, allowExec bool) (string, []string, error) {
+	raw, err := clientcmd.LoadFromFile(currentKonfigFile)
 	if err != nil {
-		log.Debug().Err(err).Msg("unable to get current context")
-
-		return "", []string{}, err
+		return "", nil, err
 	}
-
-	config := clientcmd.NewDefaultClientConfig(*currentKonfig, &clientcmd.ConfigOverrides{})
-
-	// generate the rest client for the current context
-	restClient, errRestClient := config.ClientConfig()
-	if errRestClient != nil {
-		log.Debug().Err(errRestClient).Msg("unable to create kube client")
-
-		return "", []string{}, errRestClient
+	current, ok := raw.Contexts[raw.CurrentContext]
+	if !ok || current == nil {
+		return "", nil, fmt.Errorf("current context %q not found", raw.CurrentContext)
 	}
-
-	// creates the clientset
-	clientset, errKube := kubernetes.NewForConfig(restClient)
-	if errKube != nil {
-		log.Debug().Err(errKube).Msg("unable to create kube client")
-
-		return "", []string{}, errKube
+	auth, ok := raw.AuthInfos[current.AuthInfo]
+	if !ok || auth == nil {
+		return "", nil, fmt.Errorf("auth info %q not found", current.AuthInfo)
 	}
-
-	namespaceList, errNs := clientset.CoreV1().Namespaces().List(context.Background(), metav1.ListOptions{})
-	if errNs != nil {
-		log.Debug().Err(errNs).Msg("unable to get ns")
-
-		return "", []string{}, errNs
+	if auth.Exec != nil && !allowExec {
+		return "", nil, errExecPluginDisabled
 	}
-
-	out := []string{}
-	for index := range namespaceList.Items {
-		out = append(out, namespaceList.Items[index].GetName())
+	restConfig, err := clientcmd.NewDefaultClientConfig(*raw, &clientcmd.ConfigOverrides{}).ClientConfig()
+	if err != nil {
+		return "", nil, err
 	}
-
-	return currentKonfig.Contexts[currentKonfig.CurrentContext].Namespace, out, nil
+	restConfig.Timeout = 10 * time.Second
+	requestCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	clientset, err := kubernetes.NewForConfig(restConfig)
+	if err != nil {
+		return "", nil, err
+	}
+	list, err := clientset.CoreV1().Namespaces().List(requestCtx, metav1.ListOptions{})
+	if err != nil {
+		return "", nil, err
+	}
+	namespaces := make([]string, 0, len(list.Items))
+	for _, item := range list.Items {
+		namespaces = append(namespaces, item.Name)
+	}
+	return current.Namespace, namespaces, nil
 }

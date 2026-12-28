@@ -4,9 +4,7 @@ Copyright © 2023 NAME HERE <EMAIL ADDRESS>
 package cmd
 
 import (
-	"errors"
 	"os"
-	"strings"
 
 	"github.com/golgoth31/multiShellKonfig/internal/context"
 	"github.com/golgoth31/multiShellKonfig/pkg/konfig"
@@ -71,36 +69,10 @@ var (
 				}
 			}
 
-			curKonfig := konfig.Konfig{}
-
-			// extract context and file path from selection returned
-			contextSplit := strings.Split(contextID, "@")
-
-			if len(contextSplit) == 1 {
-				cobra.CheckErr(errors.New("context name badly formated"))
-			}
-
-			contextName := contextSplit[0]
+			curKonfig, contextName, err := ctxObj.ResolveContext(contextID)
+			cobra.CheckErr(err)
 			log.Debug().Msgf("selected context: %s", contextName)
-
-			contextFilePath := contextSplit[1]
-			log.Debug().Msgf("selected file: %s", contextFilePath)
-
-			for _, konfigUnit := range ctxObj.KonfigList {
-				log.Debug().Msgf("%q", contextName)
-				log.Debug().Msgf("%q", contextFilePath)
-				log.Debug().Msgf("%s", konfigUnit.FilePath)
-
-				if konfigUnit.FilePath == contextFilePath {
-					curKonfig = *konfigUnit
-
-					break
-				}
-			}
-
-			if curKonfig.FileID == "" {
-				cobra.CheckErr(errors.New("konfig not found"))
-			}
+			log.Debug().Msgf("selected file: %s", curKonfig.FilePath)
 
 			filePath, fileData, err := curKonfig.Generate(contextName, cfgContextsPath)
 			cobra.CheckErr(err)
