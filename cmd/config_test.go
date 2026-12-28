@@ -19,11 +19,7 @@ func TestLoadConfigPropagatesReadError(t *testing.T) {
 	if !errors.Is(err, readFailure) {
 		t.Fatalf("expected read failure, got %v", err)
 	}
-	content, readErr := os.ReadFile(cfgFile)
-	if readErr != nil {
-		t.Fatal(readErr)
-	}
-	if string(content) != "original" {
+	if content := mustReadFile(t, cfgFile); string(content) != "original" {
 		t.Fatalf("configuration overwritten: %q", content)
 	}
 }

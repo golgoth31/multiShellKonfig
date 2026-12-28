@@ -20,6 +20,6 @@ jobs:
       - name: Install zsh
         run: sudo apt-get update && sudo apt-get install -y zsh
       - name: Vet
-        run: go vet ./...
+        run: go vet -race ./... # same build cache as the tests
       - name: Test
         run: go test -race ./...

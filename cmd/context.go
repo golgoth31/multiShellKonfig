@@ -5,8 +5,6 @@ package cmd
 
 import (
 	"errors"
-	"fmt"
-	"os"
 
 	"github.com/golgoth31/multiShellKonfig/internal/context"
 	"github.com/golgoth31/multiShellKonfig/pkg/konfig"
@@ -42,17 +40,14 @@ var (
 )
 
 func runContext(cmd *cobra.Command, args []string) error {
-	// From here on, errors are not about command usage.
-	cmd.SilenceUsage = true
-
 	ctxObj, err := context.New(cfgData.Konfigs, homedir)
 	if err != nil {
 		return err
 	}
 
-	ctxObj.MskReqID = os.Getenv("MSK_REQID")
-	if !noID && ctxObj.MskReqID == "" {
-		return errNoReqID
+	reqID, err := requestID()
+	if err != nil {
+		return err
 	}
 
 	contextListString, err := ctxObj.GetContextList()
@@ -88,7 +83,7 @@ func runContext(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
-	filePath, fileData, err := curKonfig.GenerateWithPolicy(contextName, cfgContextsPath, policy)
+	filePath, fileData, err := curKonfig.Generate(contextName, cfgContextsPath, policy)
 	if err != nil {
 		return err
 	}
@@ -96,12 +91,7 @@ func runContext(cmd *cobra.Command, args []string) error {
 		return err
 	}
 
-	log.Debug().Msg("KUBECONFIGTOUSE:" + filePath)
-	if !noID {
-		return writeCommandResult(ctxObj.MskReqID, filePath)
-	}
-	_, err = fmt.Fprintf(cmd.OutOrStdout(), "KUBECONFIGTOUSE:%s\n", filePath)
-	return err
+	return emitKubeconfig(cmd, reqID, filePath)
 }
 
 func init() {

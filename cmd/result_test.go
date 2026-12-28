@@ -34,11 +34,7 @@ func TestNewRequestFileCreatesPrivateResult(t *testing.T) {
 	if err := writeCommandResult(filename, "/tmp/config"); err != nil {
 		t.Fatal(err)
 	}
-	content, err := os.ReadFile(filename)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if string(content) != "KUBECONFIGTOUSE:/tmp/config" {
+	if content := mustReadFile(t, filename); string(content) != "KUBECONFIGTOUSE:/tmp/config" {
 		t.Fatalf("unexpected result %q", content)
 	}
 }

@@ -4,16 +4,12 @@ Copyright © 2023 NAME HERE <EMAIL ADDRESS>
 package cmd
 
 import (
-	"encoding/json"
-	"fmt"
 	"os"
-	"path/filepath"
 	"strings"
 
 	"github.com/golgoth31/multiShellKonfig/internal/namespace"
 	"github.com/golgoth31/multiShellKonfig/pkg/konfig"
 	"github.com/golgoth31/multiShellKonfig/pkg/shell"
-	"github.com/rs/zerolog/log"
 	"github.com/spf13/cobra"
 )
 
@@ -47,9 +43,6 @@ var (
 )
 
 func runNamespace(cmd *cobra.Command, args []string) error {
-	// From here on, errors are not about command usage.
-	cmd.SilenceUsage = true
-
 	nsObj, err := namespace.New(os.Getenv("KUBECONFIG"))
 	if err != nil {
 		return err
@@ -58,9 +51,9 @@ func runNamespace(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
-	nsObj.MskReqID = os.Getenv("MSK_REQID")
-	if !noID && nsObj.MskReqID == "" {
-		return errNoReqID
+	reqID, err := requestID()
+	if err != nil {
+		return err
 	}
 
 	localNamespace := ""
@@ -76,45 +69,12 @@ func runNamespace(cmd *cobra.Command, args []string) error {
 			return err
 		}
 	}
-	if err := konfig.ValidateNamespace(localNamespace); err != nil {
-		return err
-	}
 
-	kubeConfigPath, err := konfig.ResolvePath(nsObj.CurKubeConfig, homedir)
+	filePath, err := konfig.SwitchNamespace(nsObj.CurKubeConfig, homedir, localNamespace, policy)
 	if err != nil {
 		return err
 	}
-	kubeConfig, err := konfig.Load(kubeConfigPath, homedir)
-	if err != nil {
-		return err
-	}
-	current, err := konfig.CurrentContext(kubeConfig)
-	if err != nil {
-		return err
-	}
-	current.Context.Namespace = localNamespace
-
-	// The new file is written next to the current one, so relative paths used
-	// by other contexts stay valid.
-	baseDir := filepath.Dir(kubeConfigPath)
-	if err := konfig.InlineCurrentCredentials(kubeConfig, baseDir, policy); err != nil {
-		return err
-	}
-	fileData, err := json.Marshal(kubeConfig)
-	if err != nil {
-		return err
-	}
-	filePath := filepath.Join(baseDir, localNamespace+".yaml")
-	if err := konfig.SaveContextFile(baseDir, filePath, fileData); err != nil {
-		return err
-	}
-
-	log.Debug().Msg("KUBECONFIGTOUSE:" + filePath)
-	if !noID {
-		return writeCommandResult(nsObj.MskReqID, filePath)
-	}
-	_, err = fmt.Fprintf(cmd.OutOrStdout(), "KUBECONFIGTOUSE:%s\n", filePath)
-	return err
+	return emitKubeconfig(cmd, reqID, filePath)
 }
 
 func init() {

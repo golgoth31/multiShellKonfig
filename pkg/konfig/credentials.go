@@ -102,18 +102,17 @@ func (p CredentialPolicy) inlineUser(user *kubeClientConfig.NamedAuthInfo, baseD
 // CurrentContext returns the entry selected by current-context. The pointer
 // refers to content, so changes made through it are kept.
 func CurrentContext(content *kubeClientConfig.Config) (*kubeClientConfig.NamedContext, error) {
-	for index := range content.Contexts {
-		if content.Contexts[index].Name == content.CurrentContext {
-			return &content.Contexts[index], nil
-		}
+	current := findContext(content, content.CurrentContext)
+	if current == nil {
+		return nil, fmt.Errorf("current context %q not found", content.CurrentContext)
 	}
-	return nil, fmt.Errorf("current context %q not found", content.CurrentContext)
+	return current, nil
 }
 
-// InlineCurrentCredentials inlines the credential files used by the current
+// inlineCurrentCredentials inlines the credential files used by the current
 // context, resolved against baseDir. Entries used only by other contexts are
 // left untouched. It does not check exec plugins, because it runs none.
-func InlineCurrentCredentials(content *kubeClientConfig.Config, baseDir string, policy CredentialPolicy) error {
+func inlineCurrentCredentials(content *kubeClientConfig.Config, baseDir string, policy CredentialPolicy) error {
 	current, err := CurrentContext(content)
 	if err != nil {
 		return err
@@ -125,6 +124,15 @@ func InlineCurrentCredentials(content *kubeClientConfig.Config, baseDir string, 
 	}
 	if user := findUser(content, current.Context.AuthInfo); user != nil {
 		return policy.inlineUser(user, baseDir)
+	}
+	return nil
+}
+
+func findContext(content *kubeClientConfig.Config, name string) *kubeClientConfig.NamedContext {
+	for index := range content.Contexts {
+		if content.Contexts[index].Name == name {
+			return &content.Contexts[index]
+		}
 	}
 	return nil
 }

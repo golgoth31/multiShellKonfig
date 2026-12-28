@@ -231,21 +231,10 @@ func TestWriteFileAtomicReplacesPermissionsAndRejectsSymlink(t *testing.T) {
 	if err := WriteFileAtomic(dir, "config.yaml", []byte("new"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	info, err := os.Stat(filename)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if info.Mode().Perm() != 0600 {
-		t.Fatalf("expected 0600, got %o", info.Mode().Perm())
-	}
+	requireMode(t, filename, 0600)
 	outside := filepath.Join(t.TempDir(), "outside")
-	if err := os.WriteFile(outside, []byte("keep"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	link := filepath.Join(dir, "link")
-	if err := os.Symlink(outside, link); err != nil {
-		t.Fatal(err)
-	}
+	writeFile(t, outside, "keep")
+	symlink(t, outside, filepath.Join(dir, "link"))
 	if err := WriteFileAtomic(dir, "link", []byte("bad"), 0600); !errors.Is(err, ErrSymlink) {
 		t.Fatalf("expected ErrSymlink, got %v", err)
 	}
@@ -305,10 +294,7 @@ func TestWriteFileAtomicParentSymlinkRace(t *testing.T) {
 func TestWriteFileAtomicRejectsSymlinkParent(t *testing.T) {
 	root := t.TempDir()
 	outside := t.TempDir()
-	link := filepath.Join(root, "linked")
-	if err := os.Symlink(outside, link); err != nil {
-		t.Fatal(err)
-	}
+	symlink(t, outside, filepath.Join(root, "linked"))
 	if err := WriteFileAtomic(root, "linked/config.yaml", []byte("bad"), 0600); !errors.Is(err, ErrSymlink) {
 		t.Fatalf("expected ErrSymlink, got %v", err)
 	}

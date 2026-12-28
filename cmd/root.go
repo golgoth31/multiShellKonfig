@@ -20,6 +20,10 @@ import (
 var rootCmd = &cobra.Command{
 	Use:   "msk",
 	Short: "A brief description of your application",
+	PersistentPreRun: func(cmd *cobra.Command, _ []string) {
+		// Flags and arguments are valid here: later errors are not about usage.
+		cmd.SilenceUsage = true
+	},
 }
 
 // Execute adds all child commands to the root command and sets flags appropriately.
@@ -67,24 +71,17 @@ func loadConfig(cfgFile, contextsPath string, readFile func(string) ([]byte, err
 		return config.Konfigs{}, err
 	}
 	data, err := readFile(cfgFile)
-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return config.Konfigs{}, err
+	if errors.Is(err, fs.ErrNotExist) {
+		return config.DefaultConfig, saveConfig(cfgFile, config.DefaultConfig)
 	}
-	if err == nil {
-		var result config.Konfigs
-		if err := yaml.Unmarshal(data, &result); err != nil {
-			return config.Konfigs{}, err
-		}
-		return result, nil
-	}
-	data, err = yaml.Marshal(config.DefaultConfig)
 	if err != nil {
 		return config.Konfigs{}, err
 	}
-	if err := securefs.WriteFileAtomic(filepath.Dir(cfgFile), filepath.Base(cfgFile), data, filePerm); err != nil {
+	var result config.Konfigs
+	if err := yaml.Unmarshal(data, &result); err != nil {
 		return config.Konfigs{}, err
 	}
-	return config.DefaultConfig, nil
+	return result, nil
 }
 
 func saveConfig(cfgFile string, data config.Konfigs) error {

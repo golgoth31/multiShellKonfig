@@ -33,6 +33,28 @@ func TestGetNSListRejectsMissingCurrentContext(t *testing.T) {
 	}
 }
 
+// writeKubeconfig writes dir/config, whose current context uses server with the
+// given user, in YAML flow style. An empty user makes the context anonymous.
+func writeKubeconfig(t *testing.T, dir, server, user string) string {
+	t.Helper()
+	contextUser, users := "", ""
+	if user != "" {
+		contextUser = ", user: user"
+		users = fmt.Sprintf("users: [{name: user, user: %s}]\n", user)
+	}
+	content := fmt.Sprintf(`apiVersion: v1
+kind: Config
+current-context: test
+contexts: [{name: test, context: {cluster: cluster, namespace: default%s}}]
+clusters: [{name: cluster, cluster: {server: %q, insecure-skip-tls-verify: true}}]
+%s`, contextUser, server, users)
+	filename := filepath.Join(dir, "config")
+	if err := os.WriteFile(filename, []byte(content), 0600); err != nil {
+		t.Fatal(err)
+	}
+	return filename
+}
+
 func newNamespaceServer(t *testing.T) (*httptest.Server, *atomic.Int32) {
 	t.Helper()
 	var requests atomic.Int32
@@ -51,27 +73,7 @@ func TestGetNSListRejectsOutsideTokenFile(t *testing.T) {
 	if err := os.WriteFile(outside, []byte("secret"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	filename := filepath.Join(t.TempDir(), "config")
-	content := fmt.Sprintf(`apiVersion: v1
-kind: Config
-current-context: test
-contexts:
-- name: test
-  context:
-    cluster: cluster
-    user: user
-clusters:
-- name: cluster
-  cluster:
-    server: %s
-users:
-- name: user
-  user:
-    tokenFile: %s
-`, server.URL, outside)
-	if err := os.WriteFile(filename, []byte(content), 0600); err != nil {
-		t.Fatal(err)
-	}
+	filename := writeKubeconfig(t, t.TempDir(), server.URL, fmt.Sprintf("{tokenFile: %q}", outside))
 	if _, _, err := GetNSList(context.Background(), filename, CredentialPolicy{}); !errors.Is(err, ErrExternalFile) {
 		t.Fatalf("expected ErrExternalFile, got %v", err)
 	}
@@ -93,28 +95,7 @@ func TestGetNSListInlinesRelativeTokenFile(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(base, "token"), []byte("secret\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	filename := filepath.Join(base, "config")
-	content := fmt.Sprintf(`apiVersion: v1
-kind: Config
-current-context: test
-contexts:
-- name: test
-  context:
-    cluster: cluster
-    user: user
-clusters:
-- name: cluster
-  cluster:
-    server: %s
-    insecure-skip-tls-verify: true
-users:
-- name: user
-  user:
-    tokenFile: token
-`, server.URL)
-	if err := os.WriteFile(filename, []byte(content), 0600); err != nil {
-		t.Fatal(err)
-	}
+	filename := writeKubeconfig(t, base, server.URL, "{tokenFile: token}")
 	_, namespaces, err := GetNSList(context.Background(), filename, CredentialPolicy{})
 	if err != nil {
 		t.Fatalf("relative token file rejected: %v", err)
@@ -131,59 +112,12 @@ users:
 
 func TestGetNSListAllowsAnonymousConfig(t *testing.T) {
 	server, requests := newNamespaceServer(t)
-	filename := filepath.Join(t.TempDir(), "config")
-	content := fmt.Sprintf(`apiVersion: v1
-kind: Config
-current-context: test
-contexts:
-- name: test
-  context:
-    cluster: cluster
-    namespace: default
-clusters:
-- name: cluster
-  cluster:
-    server: %s
-`, server.URL)
-	if err := os.WriteFile(filename, []byte(content), 0600); err != nil {
-		t.Fatal(err)
-	}
+	filename := writeKubeconfig(t, t.TempDir(), server.URL, "")
 	if _, _, err := GetNSList(context.Background(), filename, CredentialPolicy{}); err != nil {
 		t.Fatalf("anonymous config rejected: %v", err)
 	}
 	if requests.Load() != 1 {
 		t.Fatalf("expected one request, got %d", requests.Load())
-	}
-}
-
-func TestGetNSListRejectsExecWithoutOptIn(t *testing.T) {
-	filename := filepath.Join(t.TempDir(), "config")
-	content := []byte(`apiVersion: v1
-kind: Config
-current-context: test
-contexts:
-- name: test
-  context:
-    cluster: cluster
-    user: user
-clusters:
-- name: cluster
-  cluster:
-    server: https://127.0.0.1:1
-users:
-- name: user
-  user:
-    exec:
-      apiVersion: client.authentication.k8s.io/v1beta1
-      command: /bin/sh
-      args: ["-c", "exit 99"]
-`)
-	if err := os.WriteFile(filename, content, 0600); err != nil {
-		t.Fatal(err)
-	}
-	_, _, err := GetNSList(context.Background(), filename, CredentialPolicy{})
-	if !errors.Is(err, ErrExecPluginDisabled) {
-		t.Fatalf("expected ErrExecPluginDisabled, got %v", err)
 	}
 }
 
@@ -194,31 +128,8 @@ func TestGetNSListExecOptInControlsProcess(t *testing.T) {
 	}))
 	defer server.Close()
 	marker := filepath.Join(t.TempDir(), "executed")
-	filename := filepath.Join(t.TempDir(), "config")
-	content := fmt.Sprintf(`apiVersion: v1
-kind: Config
-current-context: test
-contexts:
-- name: test
-  context:
-    cluster: cluster
-    user: user
-clusters:
-- name: cluster
-  cluster:
-    server: %s
-    insecure-skip-tls-verify: true
-users:
-- name: user
-  user:
-    exec:
-      apiVersion: client.authentication.k8s.io/v1beta1
-      command: /usr/bin/touch
-      args: [%q]
-`, server.URL, marker)
-	if err := os.WriteFile(filename, []byte(content), 0600); err != nil {
-		t.Fatal(err)
-	}
+	filename := writeKubeconfig(t, t.TempDir(), server.URL, fmt.Sprintf(
+		"{exec: {apiVersion: client.authentication.k8s.io/v1beta1, command: /usr/bin/touch, args: [%q]}}", marker))
 	if _, _, err := GetNSList(context.Background(), filename, CredentialPolicy{}); !errors.Is(err, ErrExecPluginDisabled) {
 		t.Fatalf("expected exec opt-in error, got %v", err)
 	}

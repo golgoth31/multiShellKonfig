@@ -19,7 +19,7 @@ var (
 		Short: "Add a new kubeconfig file to the list of known files",
 		Long:  ``,
 		Args:  cobra.ExactArgs(1),
-		Run: func(cmd *cobra.Command, args []string) {
+		RunE: func(cmd *cobra.Command, args []string) error {
 			log.Debug().Msgf("importing file: %s", args[0])
 
 			// read file to ensure it is available
@@ -46,8 +46,9 @@ var (
 			}
 
 			if add {
-				_, err := konfig.Load(path, homedir)
-				cobra.CheckErr(err)
+				if _, err := konfig.Load(path, homedir); err != nil {
+					return err
+				}
 
 				localConf := config.Konfig{
 					Path: path,
@@ -55,12 +56,12 @@ var (
 				}
 				cfgData.Konfigs = append(cfgData.Konfigs, localConf)
 
-				if err := saveConfig(cfgFile, cfgData); err != nil {
-					cobra.CheckErr(err)
-				}
-			} else {
-				log.Info().Msg("path already exists in config")
+				return saveConfig(cfgFile, cfgData)
 			}
+
+			log.Info().Msg("path already exists in config")
+
+			return nil
 		},
 	}
 )

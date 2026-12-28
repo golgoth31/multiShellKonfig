@@ -8,19 +8,17 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
 
 	"github.com/golgoth31/multiShellKonfig/internal/securefs"
 	"github.com/rs/zerolog/log"
+	"k8s.io/apimachinery/pkg/util/validation"
 	kubeClientConfig "k8s.io/client-go/tools/clientcmd/api/v1"
 )
 
-var namespacePattern = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`)
-
 // ValidateNamespace validates a Kubernetes namespace name.
 func ValidateNamespace(namespace string) error {
-	if len(namespace) > 63 || !namespacePattern.MatchString(namespace) {
+	if len(validation.IsDNS1123Label(namespace)) > 0 {
 		return fmt.Errorf("invalid namespace %q", namespace)
 	}
 	return nil
@@ -34,16 +32,11 @@ func ValidateFileID(id string) error {
 	return nil
 }
 
-// Generate builds a kubeconfig with the strictest credential policy.
-func (k *Konfig) Generate(contextName, contextsPath string) (string, []byte, error) {
-	return k.GenerateWithPolicy(contextName, contextsPath, CredentialPolicy{})
-}
-
-// GenerateWithPolicy builds a kubeconfig holding only contextName and returns
+// Generate builds a kubeconfig holding only contextName and returns
 // the path to save it to, below contextsPath. Credential files, including
 // tokenFile, are inlined as a snapshot: after a token rotation, the context
 // must be selected again.
-func (k *Konfig) GenerateWithPolicy(contextName, contextsPath string, policy CredentialPolicy) (string, []byte, error) {
+func (k *Konfig) Generate(contextName, contextsPath string, policy CredentialPolicy) (string, []byte, error) {
 	if k == nil || k.Content == nil {
 		return "", nil, errors.New("kubeconfig content is nil")
 	}
@@ -51,18 +44,11 @@ func (k *Konfig) GenerateWithPolicy(contextName, contextsPath string, policy Cre
 		return "", nil, err
 	}
 
-	var localContext kubeClientConfig.NamedContext
-	contextFound := false
-	for _, candidate := range k.Content.Contexts {
-		if candidate.Name == contextName {
-			localContext = candidate
-			contextFound = true
-			break
-		}
-	}
-	if !contextFound {
+	sourceContext := findContext(k.Content, contextName)
+	if sourceContext == nil {
 		return "", nil, fmt.Errorf("context %q not found", contextName)
 	}
+	localContext := *sourceContext
 	if localContext.Context.Namespace != "" {
 		if err := ValidateNamespace(localContext.Context.Namespace); err != nil {
 			return "", nil, err

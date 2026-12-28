@@ -79,7 +79,7 @@ func TestCredentialFilesAreInlinedAndConfined(t *testing.T) {
 	entryPoints := map[string]func(*kubeClientConfig.Config, CredentialPolicy) (*kubeClientConfig.Config, error){
 		"generate": func(c *kubeClientConfig.Config, policy CredentialPolicy) (*kubeClientConfig.Config, error) {
 			k := &Konfig{FileID: "id", FilePath: filepath.Join(base, "config"), Content: c}
-			_, data, err := k.GenerateWithPolicy("test", t.TempDir(), policy)
+			_, data, err := k.Generate("test", t.TempDir(), policy)
 			if err != nil {
 				return nil, err
 			}
@@ -87,7 +87,7 @@ func TestCredentialFilesAreInlinedAndConfined(t *testing.T) {
 			return &generated, json.Unmarshal(data, &generated)
 		},
 		"current": func(c *kubeClientConfig.Config, policy CredentialPolicy) (*kubeClientConfig.Config, error) {
-			return c, InlineCurrentCredentials(c, base, policy)
+			return c, inlineCurrentCredentials(c, base, policy)
 		},
 	}
 	targets := []struct {
@@ -135,7 +135,7 @@ func TestTokenFileIsTrimmedAndNotEmpty(t *testing.T) {
 		}
 		config := newCredentialConfig()
 		config.AuthInfos[0].AuthInfo.TokenFile = "token"
-		err := InlineCurrentCredentials(config, base, CredentialPolicy{})
+		err := inlineCurrentCredentials(config, base, CredentialPolicy{})
 		if (err != nil) != (want == "") {
 			t.Errorf("content %q: unexpected error %v", content, err)
 		}
@@ -152,7 +152,7 @@ func TestInlineCurrentCredentialsIgnoresOtherContexts(t *testing.T) {
 		Exec:      &kubeClientConfig.ExecConfig{Command: "/bin/sh"},
 	}}
 	content.AuthInfos = append(content.AuthInfos, other)
-	if err := InlineCurrentCredentials(content, t.TempDir(), CredentialPolicy{}); err != nil {
+	if err := inlineCurrentCredentials(content, t.TempDir(), CredentialPolicy{}); err != nil {
 		t.Fatalf("unrelated user blocked the current context: %v", err)
 	}
 	if got := content.AuthInfos[1].AuthInfo; got.ClientKey != "/missing/key" || got.Exec == nil {

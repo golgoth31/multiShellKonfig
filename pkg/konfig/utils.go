@@ -64,6 +64,39 @@ func SaveContextFile(baseDir, fileName string, fileData []byte) error {
 	return securefs.WriteFileAtomic(baseDir, lastNSName, []byte(lastNS), filePerm)
 }
 
+// SwitchNamespace copies the kubeconfig at configPath with namespace set on its
+// current context, and returns the path of the copy. The copy is written next to
+// the original, so relative paths used by other contexts stay valid.
+func SwitchNamespace(configPath, homeDir, namespace string, policy CredentialPolicy) (string, error) {
+	if err := ValidateNamespace(namespace); err != nil {
+		return "", err
+	}
+	configPath, err := ResolvePath(configPath, homeDir)
+	if err != nil {
+		return "", err
+	}
+	content, err := Load(configPath, homeDir)
+	if err != nil {
+		return "", err
+	}
+	current, err := CurrentContext(content)
+	if err != nil {
+		return "", err
+	}
+	current.Context.Namespace = namespace
+
+	baseDir := filepath.Dir(configPath)
+	if err := inlineCurrentCredentials(content, baseDir, policy); err != nil {
+		return "", err
+	}
+	data, err := json.Marshal(content)
+	if err != nil {
+		return "", err
+	}
+	filePath := filepath.Join(baseDir, namespace+".yaml")
+	return filePath, SaveContextFile(baseDir, filePath, data)
+}
+
 // GetNSList returns the current namespace and the namespaces of the cluster.
 // The credentials of the current context must comply with policy.
 func GetNSList(ctx context.Context, currentKonfigFile string, policy CredentialPolicy) (string, []string, error) {
@@ -93,7 +126,7 @@ func GetNSList(ctx context.Context, currentKonfigFile string, policy CredentialP
 		}
 	}
 	// Inline the files here so that client-go never opens an unchecked path.
-	if err := InlineCurrentCredentials(content, filepath.Dir(configPath), policy); err != nil {
+	if err := inlineCurrentCredentials(content, filepath.Dir(configPath), policy); err != nil {
 		return "", nil, err
 	}
 	restConfig, err := newRESTConfig(content)
@@ -101,13 +134,11 @@ func GetNSList(ctx context.Context, currentKonfigFile string, policy CredentialP
 		return "", nil, err
 	}
 	restConfig.Timeout = timeout
-	requestCtx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
 	clientset, err := kubernetes.NewForConfig(restConfig)
 	if err != nil {
 		return "", nil, err
 	}
-	list, err := clientset.CoreV1().Namespaces().List(requestCtx, metav1.ListOptions{})
+	list, err := clientset.CoreV1().Namespaces().List(ctx, metav1.ListOptions{})
 	if err != nil {
 		return "", nil, err
 	}
@@ -123,9 +154,5 @@ func newRESTConfig(content *kubeClientConfig.Config) (*rest.Config, error) {
 	if err != nil {
 		return nil, err
 	}
-	raw, err := clientcmd.Load(data)
-	if err != nil {
-		return nil, err
-	}
-	return clientcmd.NewDefaultClientConfig(*raw, &clientcmd.ConfigOverrides{}).ClientConfig()
+	return clientcmd.RESTConfigFromKubeConfig(data)
 }

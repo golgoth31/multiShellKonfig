@@ -8,7 +8,6 @@ package securefs
 
 import (
 	"crypto/rand"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -83,10 +82,7 @@ func WriteFileAtomic(baseDir, name string, data []byte, perm fs.FileMode) error 
 		return fmt.Errorf("destination is not a regular file: %s", filepath.Join(baseDir, name))
 	}
 
-	tempName, err := newTempName(dir)
-	if err != nil {
-		return err
-	}
+	tempName := path.Join(dir, ".msk-"+rand.Text())
 	// After a successful rename this is a no-op.
 	defer root.Remove(tempName)
 	if err := writeNewFile(root, tempName, data, perm); err != nil {
@@ -148,14 +144,6 @@ func writeNewFile(root *os.Root, name string, data []byte, perm fs.FileMode) err
 		err = file.Sync()
 	}
 	return errors.Join(err, file.Close())
-}
-
-func newTempName(dir string) (string, error) {
-	var random [16]byte
-	if _, err := rand.Read(random[:]); err != nil {
-		return "", err
-	}
-	return path.Join(dir, ".msk-"+hex.EncodeToString(random[:])), nil
 }
 
 // rejectSymlinks returns ErrSymlink if a component of rel is a symlink.

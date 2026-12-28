@@ -8,24 +8,49 @@ import (
 	"strings"
 
 	"github.com/golgoth31/multiShellKonfig/internal/securefs"
+	"github.com/rs/zerolog/log"
+	"github.com/spf13/cobra"
 )
 
+const (
+	// resultPrefix marks a kubeconfig path for the shell wrapper.
+	resultPrefix      = "KUBECONFIGTOUSE:"
+	requestDirPrefix  = "msk-"
+	requestResultFile = "result"
+)
+
+// requestID returns the result file requested by the shell wrapper, or an empty
+// string with --no-id.
+func requestID() (string, error) {
+	if noID {
+		return "", nil
+	}
+	reqID := os.Getenv("MSK_REQID")
+	if reqID == "" {
+		return "", errNoReqID
+	}
+	return reqID, nil
+}
+
+// emitKubeconfig tells the shell wrapper which kubeconfig to use, through the
+// result file or on stdout with --no-id.
+func emitKubeconfig(cmd *cobra.Command, reqID, kubeconfigPath string) error {
+	log.Debug().Msg(resultPrefix + kubeconfigPath)
+	if !noID {
+		return writeCommandResult(reqID, kubeconfigPath)
+	}
+	_, err := fmt.Fprintln(cmd.OutOrStdout(), resultPrefix+kubeconfigPath)
+	return err
+}
+
+// newRequestFile creates an empty result file in a private directory.
 func newRequestFile() (string, error) {
-	dir, err := os.MkdirTemp("", "msk-")
+	dir, err := os.MkdirTemp("", requestDirPrefix)
 	if err != nil {
 		return "", err
 	}
-	if err := os.Chmod(dir, dirPerm); err != nil {
-		os.RemoveAll(dir)
-		return "", err
-	}
-	filename := filepath.Join(dir, "result")
-	file, err := os.OpenFile(filename, os.O_CREATE|os.O_EXCL|os.O_WRONLY, filePerm)
-	if err != nil {
-		os.RemoveAll(dir)
-		return "", err
-	}
-	if err := file.Close(); err != nil {
+	filename := filepath.Join(dir, requestResultFile)
+	if err := os.WriteFile(filename, nil, filePerm); err != nil {
 		os.RemoveAll(dir)
 		return "", err
 	}
@@ -33,28 +58,24 @@ func newRequestFile() (string, error) {
 }
 
 func writeCommandResult(requestID, kubeconfigPath string) error {
-	clean := filepath.Clean(requestID)
-	if !filepath.IsAbs(clean) || clean != requestID ||
-		filepath.Dir(filepath.Dir(clean)) != filepath.Clean(os.TempDir()) ||
-		filepath.Base(clean) != "result" {
+	tempDir := filepath.Clean(os.TempDir())
+	dir, file := filepath.Split(requestID)
+	dir = filepath.Clean(dir)
+	if filepath.Clean(requestID) != requestID || filepath.Dir(dir) != tempDir ||
+		!strings.HasPrefix(filepath.Base(dir), requestDirPrefix) || file != requestResultFile {
 		return errors.New("invalid request path")
 	}
-	if !strings.HasPrefix(filepath.Base(filepath.Dir(clean)), "msk-") {
-		return errors.New("invalid request directory")
-	}
-	info, err := os.Lstat(filepath.Dir(clean))
+	info, err := os.Lstat(dir)
 	if err != nil {
 		return err
 	}
-	if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 || info.Mode().Perm() != dirPerm {
+	if !info.IsDir() || info.Mode().Perm() != dirPerm {
 		return errors.New("unsafe request directory")
 	}
-	fileInfo, err := os.Lstat(clean)
-	if err != nil {
+	// Only answer a request made by genid: the file must already exist.
+	if _, err := os.Lstat(requestID); err != nil {
 		return err
 	}
-	if !fileInfo.Mode().IsRegular() || fileInfo.Mode()&os.ModeSymlink != 0 {
-		return fmt.Errorf("unsafe request file: %s", clean)
-	}
-	return securefs.WriteFileAtomic(filepath.Dir(clean), filepath.Base(clean), []byte("KUBECONFIGTOUSE:"+kubeconfigPath), filePerm)
+	name := filepath.Join(filepath.Base(dir), file)
+	return securefs.WriteFileAtomic(tempDir, name, []byte(resultPrefix+kubeconfigPath), filePerm)
 }
