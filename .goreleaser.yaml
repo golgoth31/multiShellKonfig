@@ -41,16 +41,16 @@ archives:
     # this name template makes the OS and Arch compatible with the results of `uname`.
     name_template: "{{ .Binary }}_{{ .Tag }}_{{ .Os }}_{{ .Arch }}"
 
+# Release Please writes the changelog and the release notes.
 changelog:
-  sort: asc
-  filters:
-    exclude:
-      - "^docs:"
-      - "^test:"
-      - "^Merge branch"
+  disable: true
 
 release:
   name_template: "{{.Tag}}"
+  # Keep the notes of the release created by Release Please.
+  mode: keep-existing
+  # Allow a failed job to be re-run after a partial upload.
+  replace_existing_artifacts: true
 
 snapshot:
   version_template: "{{ .Tag }}-next"
