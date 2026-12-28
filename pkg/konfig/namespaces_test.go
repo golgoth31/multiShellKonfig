@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync/atomic"
 	"testing"
 )
@@ -17,7 +18,7 @@ func TestGetNSListRejectsZeroByteConfig(t *testing.T) {
 	if err := os.WriteFile(filename, nil, 0600); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := GetNSList(context.Background(), filename, false); err == nil {
+	if _, _, err := GetNSList(context.Background(), filename, CredentialPolicy{}); err == nil {
 		t.Fatal("expected zero-byte config error")
 	}
 }
@@ -27,7 +28,7 @@ func TestGetNSListRejectsMissingCurrentContext(t *testing.T) {
 	if err := os.WriteFile(filename, []byte("apiVersion: v1\nkind: Config\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := GetNSList(context.Background(), filename, false); err == nil {
+	if _, _, err := GetNSList(context.Background(), filename, CredentialPolicy{}); err == nil {
 		t.Fatal("expected missing current context error")
 	}
 }
@@ -71,8 +72,8 @@ users:
 	if err := os.WriteFile(filename, []byte(content), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := GetNSList(context.Background(), filename, false); err == nil {
-		t.Fatal("expected outside token file rejection")
+	if _, _, err := GetNSList(context.Background(), filename, CredentialPolicy{}); !errors.Is(err, ErrExternalFile) {
+		t.Fatalf("expected ErrExternalFile, got %v", err)
 	}
 	if requests.Load() != 0 {
 		t.Fatal("network request occurred before credential validation")
@@ -85,11 +86,11 @@ func TestGetNSListInlinesRelativeTokenFile(t *testing.T) {
 			t.Errorf("unexpected authorization header %q", r.Header.Get("Authorization"))
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"kind":"NamespaceList","apiVersion":"v1","metadata":{},"items":[]}`))
+		_, _ = w.Write([]byte(`{"kind":"NamespaceList","apiVersion":"v1","metadata":{},"items":[{"metadata":{"name":"team-a"}},{"metadata":{"name":"team-b"}}]}`))
 	}))
 	defer server.Close()
 	base := t.TempDir()
-	if err := os.WriteFile(filepath.Join(base, "token"), []byte("secret"), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(base, "token"), []byte("secret\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	filename := filepath.Join(base, "config")
@@ -114,8 +115,17 @@ users:
 	if err := os.WriteFile(filename, []byte(content), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := GetNSList(context.Background(), filename, false); err != nil {
+	_, namespaces, err := GetNSList(context.Background(), filename, CredentialPolicy{})
+	if err != nil {
 		t.Fatalf("relative token file rejected: %v", err)
+	}
+	if !slices.Equal(namespaces, []string{"team-a", "team-b"}) {
+		t.Fatalf("unexpected namespaces %v", namespaces)
+	}
+	canceled, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, _, err := GetNSList(canceled, filename, CredentialPolicy{}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("caller cancellation ignored: %v", err)
 	}
 }
 
@@ -138,7 +148,7 @@ clusters:
 	if err := os.WriteFile(filename, []byte(content), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := GetNSList(context.Background(), filename, false); err != nil {
+	if _, _, err := GetNSList(context.Background(), filename, CredentialPolicy{}); err != nil {
 		t.Fatalf("anonymous config rejected: %v", err)
 	}
 	if requests.Load() != 1 {
@@ -171,9 +181,9 @@ users:
 	if err := os.WriteFile(filename, content, 0600); err != nil {
 		t.Fatal(err)
 	}
-	_, _, err := GetNSList(context.Background(), filename, false)
-	if !errors.Is(err, errExecPluginDisabled) {
-		t.Fatalf("expected errExecPluginDisabled, got %v", err)
+	_, _, err := GetNSList(context.Background(), filename, CredentialPolicy{})
+	if !errors.Is(err, ErrExecPluginDisabled) {
+		t.Fatalf("expected ErrExecPluginDisabled, got %v", err)
 	}
 }
 
@@ -209,13 +219,13 @@ users:
 	if err := os.WriteFile(filename, []byte(content), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := GetNSList(context.Background(), filename, false); !errors.Is(err, errExecPluginDisabled) {
+	if _, _, err := GetNSList(context.Background(), filename, CredentialPolicy{}); !errors.Is(err, ErrExecPluginDisabled) {
 		t.Fatalf("expected exec opt-in error, got %v", err)
 	}
 	if _, err := os.Stat(marker); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("exec plugin ran without opt-in: %v", err)
 	}
-	_, _, _ = GetNSList(context.Background(), filename, true)
+	_, _, _ = GetNSList(context.Background(), filename, CredentialPolicy{AllowExec: true})
 	if _, err := os.Stat(marker); err != nil {
 		t.Fatalf("exec plugin did not run with opt-in: %v", err)
 	}

@@ -42,6 +42,9 @@ var (
 )
 
 func runContext(cmd *cobra.Command, args []string) error {
+	// From here on, errors are not about command usage.
+	cmd.SilenceUsage = true
+
 	ctxObj, err := context.New(cfgData.Konfigs, homedir)
 	if err != nil {
 		return err
@@ -81,15 +84,15 @@ func runContext(cmd *cobra.Command, args []string) error {
 	log.Debug().Msgf("selected context: %s", contextName)
 	log.Debug().Msgf("selected file: %s", curKonfig.FilePath)
 
-	allowExec, err := cmd.Flags().GetBool("allow-exec")
+	policy, err := credentialPolicy(cmd)
 	if err != nil {
 		return err
 	}
-	filePath, fileData, err := curKonfig.GenerateWithOptions(contextName, cfgContextsPath, allowExec)
+	filePath, fileData, err := curKonfig.GenerateWithPolicy(contextName, cfgContextsPath, policy)
 	if err != nil {
 		return err
 	}
-	if err := konfig.SaveContextFile(filePath, fileData); err != nil {
+	if err := konfig.SaveContextFile(cfgContextsPath, filePath, fileData); err != nil {
 		return err
 	}
 
@@ -102,6 +105,6 @@ func runContext(cmd *cobra.Command, args []string) error {
 }
 
 func init() {
-	contextCmd.Flags().Bool("allow-exec", false, "allow Kubernetes exec credential plugins")
+	addCredentialFlags(contextCmd, "keep exec credential plugins in the generated kubeconfig (kubectl will run them)")
 	rootCmd.AddCommand(contextCmd)
 }

@@ -1,4 +1,9 @@
-// Package securefs provides confined path resolution and atomic file operations.
+// Package securefs provides confined reads and atomic writes.
+//
+// Every function takes a trusted base directory and a name below it. The base
+// is chosen by the user or by msk, so symlinks leading to it are followed (for
+// example a ~/.kube managed by a dotfiles tool, or /tmp on macOS). The name is
+// not trusted and can never lead outside the base.
 package securefs
 
 import (
@@ -13,231 +18,136 @@ import (
 	"strings"
 )
 
-// ErrOutsideBase indicates that a path or one of its components is unsafe.
-var ErrOutsideBase = errors.New("path escapes base directory")
+const privateDirPerm = 0700
 
-func hasParentComponent(name string) bool {
-	for _, component := range strings.Split(filepath.ToSlash(name), "/") {
-		if component == ".." {
-			return true
-		}
-	}
-	return false
-}
+var (
+	// ErrOutsideBase indicates that a path leads outside its base directory.
+	ErrOutsideBase = errors.New("path escapes base directory")
+	// ErrSymlink indicates that a write would go through a symbolic link.
+	ErrSymlink = errors.New("symbolic links are not allowed here")
+)
 
-// ResolveExistingWithin resolves target and ensures it remains below baseDir.
-func ResolveExistingWithin(baseDir, target string) (string, error) {
-	if filepath.IsAbs(target) || hasParentComponent(target) {
-		return "", ErrOutsideBase
+// EnsureDir creates baseDir/name if needed and forces its mode to 0700, even if
+// it already existed. Use it only for directories owned by msk. A name of "."
+// designates baseDir itself. Symlinks below baseDir are rejected.
+func EnsureDir(baseDir, name string) error {
+	if !filepath.IsLocal(name) {
+		return fmt.Errorf("%s: %w", name, ErrOutsideBase)
 	}
-	base, err := filepath.EvalSymlinks(baseDir)
-	if err != nil {
-		return "", err
+	if err := os.MkdirAll(baseDir, privateDirPerm); err != nil {
+		return err
 	}
-	target = filepath.Join(base, target)
-	rel, err := filepath.Rel(base, target)
-	if err != nil {
-		return "", err
-	}
-	if rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-		return "", ErrOutsideBase
-	}
-	resolved, err := filepath.EvalSymlinks(target)
-	if err != nil {
-		return "", err
-	}
-	rel, err = filepath.Rel(base, resolved)
-	if err != nil {
-		return "", err
-	}
-	if rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-		return "", ErrOutsideBase
-	}
-	return resolved, nil
-}
-
-// SecureJoin joins a relative name to baseDir without allowing traversal or symlinks.
-func SecureJoin(baseDir, name string) (string, error) {
-	if name == "" || name == "." || filepath.IsAbs(name) || hasParentComponent(name) {
-		return "", ErrOutsideBase
-	}
-	base, err := filepath.Abs(baseDir)
-	if err != nil {
-		return "", err
-	}
-	candidate := filepath.Join(base, name)
-	rel, err := filepath.Rel(base, candidate)
-	if err != nil {
-		return "", err
-	}
-	if rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-		return "", ErrOutsideBase
-	}
-	if err := rejectSymlinkPath(base); err != nil {
-		return "", err
-	}
-	if err := rejectSymlinkPath(candidate); err != nil {
-		return "", err
-	}
-	return candidate, nil
-}
-
-// EnsureDir creates a managed directory and enforces private permissions.
-func EnsureDir(dir string) error {
-	root, rel, err := openWriteRoot(filepath.Join(dir, ".keep"))
+	root, err := os.OpenRoot(baseDir)
 	if err != nil {
 		return err
 	}
 	defer root.Close()
-	dirRel := path.Dir(rel)
-	if dirRel != "." {
-		if err := root.MkdirAll(dirRel, 0700); err != nil {
-			return err
-		}
-	}
-	if err := rejectSymlinkInRoot(root, dirRel); err != nil {
+
+	rel := filepath.ToSlash(filepath.Clean(name))
+	if err := rejectSymlinks(root, rel); err != nil {
 		return err
 	}
-	return root.Chmod(dirRel, 0700)
+	if err := root.MkdirAll(rel, privateDirPerm); err != nil {
+		return err
+	}
+	return root.Chmod(rel, privateDirPerm)
 }
 
-// WriteFileAtomic writes data through a temporary file and atomically renames it.
-func WriteFileAtomic(filename string, data []byte, perm fs.FileMode) error {
-	root, rel, err := openWriteRoot(filename)
+// WriteFileAtomic writes data to a temporary file next to baseDir/name, then
+// renames it over the destination. baseDir must exist. Missing directories
+// below it are created with mode 0700; the mode of existing ones is unchanged.
+// Symlinks below baseDir and non-regular destinations are rejected.
+func WriteFileAtomic(baseDir, name string, data []byte, perm fs.FileMode) error {
+	if !filepath.IsLocal(name) {
+		return fmt.Errorf("%s: %w", name, ErrOutsideBase)
+	}
+	root, err := os.OpenRoot(baseDir)
 	if err != nil {
 		return err
 	}
 	defer root.Close()
+
+	rel := filepath.ToSlash(filepath.Clean(name))
+	if err := rejectSymlinks(root, rel); err != nil {
+		return err
+	}
 	dir := path.Dir(rel)
-	if dir != "." {
-		if err := root.MkdirAll(dir, 0700); err != nil {
-			return err
-		}
-	}
-	if err := root.Chmod(dir, 0700); err != nil {
+	if err := root.MkdirAll(dir, privateDirPerm); err != nil {
 		return err
 	}
-	if err := rejectSymlinkInRoot(root, rel); err != nil {
+	info, err := root.Lstat(rel)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
-	if info, err := root.Lstat(rel); err == nil && !info.Mode().IsRegular() {
-		return fmt.Errorf("destination is not a regular file: %s", filename)
-	} else if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return err
+	if err == nil && !info.Mode().IsRegular() {
+		return fmt.Errorf("destination is not a regular file: %s", filepath.Join(baseDir, name))
 	}
-	if perm == 0 {
-		perm = 0600
-	}
+
 	tempName, err := newTempName(dir)
 	if err != nil {
 		return err
 	}
+	// After a successful rename this is a no-op.
 	defer root.Remove(tempName)
-	file, err := root.OpenFile(tempName, os.O_CREATE|os.O_EXCL|os.O_WRONLY, perm)
-	if err != nil {
-		return err
-	}
-	if err := file.Chmod(perm); err != nil {
-		file.Close()
-		return err
-	}
-	if _, err := file.Write(data); err != nil {
-		file.Close()
-		return err
-	}
-	if err := file.Sync(); err != nil {
-		file.Close()
-		return err
-	}
-	if err := file.Close(); err != nil {
-		return err
-	}
-	if err := rejectSymlinkInRoot(root, rel); err != nil {
+	if err := writeNewFile(root, tempName, data, perm); err != nil {
 		return err
 	}
 	return root.Rename(tempName, rel)
 }
 
-// ReadFileWithin reads a relative file without following a link outside baseDir.
+// ReadFileWithin reads target, which is absolute or relative to baseDir. The
+// file must be inside baseDir once every symlink is resolved, so links that
+// stay inside are followed and links that leave return ErrOutsideBase.
 func ReadFileWithin(baseDir, target string) ([]byte, error) {
-	if target == "" || filepath.IsAbs(target) || hasParentComponent(target) {
-		return nil, ErrOutsideBase
+	if target == "" {
+		return nil, errors.New("empty file path")
 	}
-	root, rel, err := openWriteRoot(filepath.Join(baseDir, ".placeholder"))
+	base, err := filepath.Abs(baseDir)
+	if err != nil {
+		return nil, err
+	}
+	if base, err = filepath.EvalSymlinks(base); err != nil {
+		return nil, err
+	}
+	candidate := target
+	if !filepath.IsAbs(candidate) {
+		candidate = filepath.Join(base, candidate)
+	}
+	resolved, err := filepath.EvalSymlinks(candidate)
+	if err != nil {
+		return nil, err
+	}
+	rel, err := filepath.Rel(base, resolved)
+	if err != nil {
+		return nil, err
+	}
+	if !filepath.IsLocal(rel) {
+		return nil, fmt.Errorf("%s: %w", target, ErrOutsideBase)
+	}
+	// The root handle keeps the read confined if a component is replaced by a
+	// symlink after the check above.
+	root, err := os.OpenRoot(base)
 	if err != nil {
 		return nil, err
 	}
 	defer root.Close()
-	baseRel := path.Dir(rel)
-	readRoot := root
-	if baseRel != "." {
-		readRoot, err = root.OpenRoot(baseRel)
-		if err != nil {
-			return nil, err
-		}
-		defer readRoot.Close()
-	}
-	target = filepath.ToSlash(filepath.Clean(target))
-	if err := rejectSymlinkInRoot(readRoot, target); err != nil {
-		return nil, err
-	}
-	return readRoot.ReadFile(target)
+	return root.ReadFile(rel)
 }
 
-// openWriteRoot opens the nearest existing parent directory and returns a path
-// relative to that directory. Root handles keep later operations confined even
-// if a descendant is replaced by a symlink.
-func openWriteRoot(filename string) (*os.Root, string, error) {
-	if filename == "" || hasParentComponent(filename) {
-		return nil, "", ErrOutsideBase
-	}
-	absolute, err := filepath.Abs(filename)
+func writeNewFile(root *os.Root, name string, data []byte, perm fs.FileMode) error {
+	file, err := root.OpenFile(name, os.O_CREATE|os.O_EXCL|os.O_WRONLY, perm)
 	if err != nil {
-		return nil, "", err
+		return err
 	}
-	anchor := filepath.Dir(absolute)
-	for {
-		info, err := os.Lstat(anchor)
-		if err == nil {
-			if info.Mode()&os.ModeSymlink != 0 {
-				return nil, "", ErrOutsideBase
-			}
-			if !info.IsDir() {
-				return nil, "", fmt.Errorf("not a directory: %s", anchor)
-			}
-			break
-		}
-		if !errors.Is(err, fs.ErrNotExist) {
-			return nil, "", err
-		}
-		parent := filepath.Dir(anchor)
-		if parent == anchor {
-			return nil, "", ErrOutsideBase
-		}
-		anchor = parent
+	// The umask may have removed bits from perm.
+	err = file.Chmod(perm)
+	if err == nil {
+		_, err = file.Write(data)
 	}
-	if err := rejectSymlinkPath(anchor); err != nil {
-		return nil, "", err
+	if err == nil {
+		err = file.Sync()
 	}
-	rel, err := filepath.Rel(anchor, absolute)
-	if err != nil {
-		return nil, "", err
-	}
-	parent := filepath.Dir(anchor)
-	if parent == anchor {
-		root, err := os.OpenRoot(anchor)
-		return root, filepath.ToSlash(rel), err
-	}
-	parentRoot, err := os.OpenRoot(parent)
-	if err != nil {
-		return nil, "", err
-	}
-	defer parentRoot.Close()
-	root, err := parentRoot.OpenRoot(filepath.Base(anchor))
-	if err != nil {
-		return nil, "", err
-	}
-	return root, filepath.ToSlash(rel), nil
+	return errors.Join(err, file.Close())
 }
 
 func newTempName(dir string) (string, error) {
@@ -248,57 +158,11 @@ func newTempName(dir string) (string, error) {
 	return path.Join(dir, ".msk-"+hex.EncodeToString(random[:])), nil
 }
 
-// rejectSymlinkPath rejects a symlink below a safe root. System aliases such as
-// /var on macOS are resolved before inspecting the path components.
-func rejectSymlinkPath(filePath string) error {
-	absolute, err := filepath.Abs(filePath)
-	if err != nil {
-		return err
-	}
-	absolute = filepath.Clean(absolute)
-	roots := make([]string, 0, 2)
-	if tempDir := os.TempDir(); tempDir != "" {
-		roots = append(roots, tempDir)
-	}
-	if homeDir, err := os.UserHomeDir(); err == nil && homeDir != "" {
-		roots = append(roots, homeDir)
-	}
-	for _, root := range roots {
-		root, err = filepath.Abs(root)
-		if err != nil {
-			continue
-		}
-		root = filepath.Clean(root)
-		rel, err := filepath.Rel(root, absolute)
-		if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-			continue
-		}
-		resolvedRoot, err := filepath.EvalSymlinks(root)
-		if err != nil {
-			continue
-		}
-		handle, err := os.OpenRoot(resolvedRoot)
-		if err != nil {
-			return err
-		}
-		defer handle.Close()
-		return rejectSymlinkInRoot(handle, filepath.ToSlash(rel))
-	}
-	return rejectSymlinkFromFilesystemRoot(absolute)
-}
-
-func rejectSymlinkInRoot(root *os.Root, rel string) error {
-	if rel == "." {
-		return nil
-	}
+// rejectSymlinks returns ErrSymlink if a component of rel is a symlink.
+// Components that do not exist yet are accepted.
+func rejectSymlinks(root *os.Root, rel string) error {
 	current := ""
 	for _, component := range strings.Split(rel, "/") {
-		if component == "" || component == "." {
-			continue
-		}
-		if component == ".." {
-			return ErrOutsideBase
-		}
 		current = path.Join(current, component)
 		info, err := root.Lstat(current)
 		if errors.Is(err, fs.ErrNotExist) {
@@ -308,30 +172,7 @@ func rejectSymlinkInRoot(root *os.Root, rel string) error {
 			return err
 		}
 		if info.Mode()&os.ModeSymlink != 0 {
-			return ErrOutsideBase
-		}
-	}
-	return nil
-}
-
-func rejectSymlinkFromFilesystemRoot(filePath string) error {
-	volume := filepath.VolumeName(filePath)
-	current := volume + string(filepath.Separator)
-	rel := strings.TrimPrefix(filePath, current)
-	for _, component := range strings.Split(rel, string(filepath.Separator)) {
-		if component == "" {
-			continue
-		}
-		current = filepath.Join(current, component)
-		info, err := os.Lstat(current)
-		if errors.Is(err, fs.ErrNotExist) {
-			return nil
-		}
-		if err != nil {
-			return err
-		}
-		if info.Mode()&os.ModeSymlink != 0 {
-			return ErrOutsideBase
+			return fmt.Errorf("%s: %w", filepath.Join(root.Name(), current), ErrSymlink)
 		}
 	}
 	return nil

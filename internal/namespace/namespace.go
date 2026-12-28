@@ -3,7 +3,6 @@ package namespace
 import (
 	"context"
 	"errors"
-	"fmt"
 	"os"
 
 	"github.com/golgoth31/multiShellKonfig/pkg/konfig"
@@ -24,10 +23,10 @@ func New(curKubeConfig string) (Namespace, error) {
 	}, nil
 }
 
-// GetNsList lists namespaces with the caller's context and exec policy.
-func (ns *Namespace) GetNsList(ctx context.Context, allowExec bool) (string, []string, error) {
+// GetNsList lists namespaces with the caller's context and credential policy.
+func (ns *Namespace) GetNsList(ctx context.Context, policy konfig.CredentialPolicy) (string, []string, error) {
 	log.Debug().Msgf("found config: %s", ns.CurKubeConfig)
-	return konfig.GetNSList(ctx, ns.CurKubeConfig, allowExec)
+	return konfig.GetNSList(ctx, ns.CurKubeConfig, policy)
 }
 
 // CurrentNamespace reads the current namespace without contacting the cluster.
@@ -40,10 +39,9 @@ func (ns *Namespace) CurrentNamespace() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	for _, candidate := range kubeConfig.Contexts {
-		if candidate.Name == kubeConfig.CurrentContext {
-			return candidate.Context.Namespace, nil
-		}
+	current, err := konfig.CurrentContext(kubeConfig)
+	if err != nil {
+		return "", err
 	}
-	return "", fmt.Errorf("current context %q not found", kubeConfig.CurrentContext)
+	return current.Context.Namespace, nil
 }

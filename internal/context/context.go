@@ -1,7 +1,6 @@
 package context
 
 import (
-	"errors"
 	"fmt"
 	"sort"
 
@@ -83,5 +82,5 @@ func (ctx *Context) ResolveContext(selection string) (*konfig.Konfig, string, er
 			}
 		}
 	}
-	return nil, "", errors.New("context not found")
+	return nil, "", fmt.Errorf("context %q not found, expected <context>@<kubeconfig path>", selection)
 }

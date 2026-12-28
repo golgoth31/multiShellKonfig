@@ -2,8 +2,10 @@ package konfig
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	kubeClientConfig "k8s.io/client-go/tools/clientcmd/api/v1"
@@ -90,12 +92,12 @@ func TestGenerateRejectsExecWithoutOptIn(t *testing.T) {
 		Clusters: []kubeClientConfig.NamedCluster{{Name: "cluster"}},
 	}
 	k := &Konfig{FileID: "valid-id", Content: content}
-	if _, _, err := k.Generate("test", t.TempDir()); err == nil {
-		t.Fatal("expected exec opt-in rejection")
+	if _, _, err := k.Generate("test", t.TempDir()); !errors.Is(err, ErrExecPluginDisabled) {
+		t.Fatalf("expected ErrExecPluginDisabled, got %v", err)
 	}
 }
 
-func TestGenerateWithOptionsAllowsExec(t *testing.T) {
+func TestGenerateWithPolicyAllowsExec(t *testing.T) {
 	content := &kubeClientConfig.Config{
 		Contexts: []kubeClientConfig.NamedContext{{
 			Name: "test", Context: kubeClientConfig.Context{AuthInfo: "user", Cluster: "cluster"},
@@ -106,7 +108,7 @@ func TestGenerateWithOptionsAllowsExec(t *testing.T) {
 		Clusters: []kubeClientConfig.NamedCluster{{Name: "cluster"}},
 	}
 	k := &Konfig{FileID: "valid-id", Content: content}
-	_, data, err := k.GenerateWithOptions("test", t.TempDir(), true)
+	_, data, err := k.GenerateWithPolicy("test", t.TempDir(), CredentialPolicy{AllowExec: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -147,18 +149,46 @@ func TestGenerateInlinesTokenFile(t *testing.T) {
 	}
 }
 
-func TestReadExternalDataRejectsTraversal(t *testing.T) {
-	base := t.TempDir()
-	outside := filepath.Join(t.TempDir(), "outside")
-	if err := os.WriteFile(outside, []byte("secret"), 0600); err != nil {
+func TestValidateNamespaceLength(t *testing.T) {
+	if err := ValidateNamespace(strings.Repeat("a", 63)); err != nil {
+		t.Errorf("63 characters rejected: %v", err)
+	}
+	if err := ValidateNamespace(strings.Repeat("a", 64)); err == nil {
+		t.Error("64 characters accepted")
+	}
+}
+
+func TestLastNamespaceRoundTrip(t *testing.T) {
+	contextsPath := t.TempDir()
+	k := &Konfig{FileID: "valid-id", Content: newCredentialConfig()}
+	generatedPath := func() string {
+		t.Helper()
+		filePath, data, err := k.Generate("test", contextsPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := SaveContextFile(contextsPath, filePath, data); err != nil {
+			t.Fatal(err)
+		}
+		return filePath
+	}
+	first := generatedPath()
+	if filepath.Base(first) != "default.yaml" {
+		t.Fatalf("unexpected first path %s", first)
+	}
+	dir := filepath.Dir(first)
+	if err := SaveContextFile(dir, filepath.Join(dir, "team-a.yaml"), []byte("{}")); err != nil {
 		t.Fatal(err)
 	}
-	relative, err := filepath.Rel(base, outside)
-	if err != nil {
-		t.Fatal(err)
+	if got := generatedPath(); got != filepath.Join(dir, "team-a.yaml") {
+		t.Fatalf("last namespace not restored: %s", got)
 	}
-	k := &Konfig{FilePath: filepath.Join(base, "config")}
-	if _, err := k.readExternalData(relative); err == nil {
-		t.Fatal("expected external path traversal rejection")
+	for _, invalid := range []string{"Foo", "../outside", ""} {
+		if err := os.WriteFile(filepath.Join(dir, "last-namespace"), []byte(invalid), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if got := generatedPath(); got != first {
+			t.Fatalf("invalid namespace %q: expected fallback to default, got %s", invalid, got)
+		}
 	}
 }

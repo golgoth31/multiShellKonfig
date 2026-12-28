@@ -16,6 +16,7 @@ current-context: test
 `
 
 func TestAddCmdGeneratesUUIDv4(t *testing.T) {
+	setupHome(t, fixtureKubeconfig)
 	homeDir := t.TempDir()
 	cfgPath := filepath.Join(homeDir, "config.yaml")
 	kubeconfigPath := filepath.Join(homeDir, "kubeconfig.yaml")
@@ -71,6 +72,7 @@ func TestAddCmdGeneratesUUIDv4(t *testing.T) {
 }
 
 func TestAddCmdDoesNotDuplicatePath(t *testing.T) {
+	setupHome(t, fixtureKubeconfig)
 	homeDir := t.TempDir()
 	cfgPath := filepath.Join(homeDir, "config.yaml")
 	kubeconfigPath := filepath.Join(homeDir, "kubeconfig.yaml")

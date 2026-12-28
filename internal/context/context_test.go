@@ -20,4 +20,7 @@ func TestResolveContextWithAtSigns(t *testing.T) {
 	if unit.FileID != "id" || name != "context@one" {
 		t.Fatalf("wrong resolution: %#v %q", unit, name)
 	}
+	if _, _, err := ctx.ResolveContext("context@one"); err == nil {
+		t.Fatal("expected an error without the kubeconfig path")
+	}
 }

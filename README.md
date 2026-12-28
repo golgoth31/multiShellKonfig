@@ -17,13 +17,15 @@ mv msk-bin <bin path\>
 Source the wapper for the needed shell:
 
 ```sh
-source <(msk-bin shellwrapper zsh)
+source <(msk-bin shellwrapper zsh) # or bash
 ```
+
+After an upgrade, open a new shell to load the new wrapper.
 
 Source the completion for the needed shell:
 
 ```sh
-source <(msk-bin completion zsh)
+source <(msk-bin completion zsh) # or bash
 ```
 
 To enter a new context:
@@ -44,6 +46,19 @@ You can define some alias for convinience, for example:
 alias kns="msk namespace"
 alias kctx="msk context"
 ```
+
+Namespace completion is offline and only suggests the current namespace. Run `msk ns` without arguments to list the namespaces of the cluster.
+
+## Security
+
+A kubeconfig can run commands and read files, so msk refuses two things by default:
+
+- **Exec credential plugins** (for example `aws` or `gke-gcloud-auth-plugin`), which run a local command. If you trust the kubeconfig, pass `--allow-exec` to `msk context`, and to `msk namespace` when it lists namespaces. `msk namespace <name>` does not need it.
+- **Credential files outside the kubeconfig directory** (`certificate-authority`, `client-certificate`, `client-key` and `tokenFile`), including through `..` or a symbolic link. Pass `--allow-external-files` to `msk context` or `msk namespace` to read them. This is typically needed for minikube.
+
+Credential files are copied into the generated kubeconfig. After a `tokenFile` rotation, run `msk context` again.
+
+`~/.kube` and `~/.kube/msk` can be symbolic links, but msk does not write through a link below `~/.kube/msk`, such as a symlinked `config.yaml`.
 
 ## To do
 

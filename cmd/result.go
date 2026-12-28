@@ -15,12 +15,12 @@ func newRequestFile() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if err := os.Chmod(dir, 0700); err != nil {
+	if err := os.Chmod(dir, dirPerm); err != nil {
 		os.RemoveAll(dir)
 		return "", err
 	}
 	filename := filepath.Join(dir, "result")
-	file, err := os.OpenFile(filename, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	file, err := os.OpenFile(filename, os.O_CREATE|os.O_EXCL|os.O_WRONLY, filePerm)
 	if err != nil {
 		os.RemoveAll(dir)
 		return "", err
@@ -46,7 +46,7 @@ func writeCommandResult(requestID, kubeconfigPath string) error {
 	if err != nil {
 		return err
 	}
-	if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 || info.Mode().Perm() != 0700 {
+	if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 || info.Mode().Perm() != dirPerm {
 		return errors.New("unsafe request directory")
 	}
 	fileInfo, err := os.Lstat(clean)
@@ -56,5 +56,5 @@ func writeCommandResult(requestID, kubeconfigPath string) error {
 	if !fileInfo.Mode().IsRegular() || fileInfo.Mode()&os.ModeSymlink != 0 {
 		return fmt.Errorf("unsafe request file: %s", clean)
 	}
-	return securefs.WriteFileAtomic(clean, []byte("KUBECONFIGTOUSE:"+kubeconfigPath), 0600)
+	return securefs.WriteFileAtomic(filepath.Dir(clean), filepath.Base(clean), []byte("KUBECONFIGTOUSE:"+kubeconfigPath), filePerm)
 }

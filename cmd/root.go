@@ -60,10 +60,10 @@ func initConfig() {
 }
 
 func loadConfig(cfgFile, contextsPath string, readFile func(string) ([]byte, error)) (config.Konfigs, error) {
-	if err := securefs.EnsureDir(contextsPath); err != nil {
+	if err := securefs.EnsureDir(filepath.Dir(cfgFile), "."); err != nil {
 		return config.Konfigs{}, err
 	}
-	if err := securefs.EnsureDir(filepath.Dir(cfgFile)); err != nil {
+	if err := securefs.EnsureDir(filepath.Dir(contextsPath), filepath.Base(contextsPath)); err != nil {
 		return config.Konfigs{}, err
 	}
 	data, err := readFile(cfgFile)
@@ -81,7 +81,7 @@ func loadConfig(cfgFile, contextsPath string, readFile func(string) ([]byte, err
 	if err != nil {
 		return config.Konfigs{}, err
 	}
-	if err := securefs.WriteFileAtomic(cfgFile, data, 0600); err != nil {
+	if err := securefs.WriteFileAtomic(filepath.Dir(cfgFile), filepath.Base(cfgFile), data, filePerm); err != nil {
 		return config.Konfigs{}, err
 	}
 	return config.DefaultConfig, nil
@@ -92,5 +92,5 @@ func saveConfig(cfgFile string, data config.Konfigs) error {
 	if err != nil {
 		return err
 	}
-	return securefs.WriteFileAtomic(cfgFile, encoded, 0600)
+	return securefs.WriteFileAtomic(filepath.Dir(cfgFile), filepath.Base(cfgFile), encoded, filePerm)
 }

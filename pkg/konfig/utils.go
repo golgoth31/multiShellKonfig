@@ -2,27 +2,35 @@ package konfig
 
 import (
 	"context"
-	"errors"
-	"fmt"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
-	"time"
 
 	"github.com/golgoth31/multiShellKonfig/internal/securefs"
 	"github.com/rs/zerolog/log"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
 	kubeClientConfig "k8s.io/client-go/tools/clientcmd/api/v1"
 	"sigs.k8s.io/yaml"
 )
 
+// ResolvePath expands a leading "~/" and returns an absolute path.
+func ResolvePath(filePath, homeDir string) (string, error) {
+	if strings.HasPrefix(filePath, "~/") {
+		filePath = filepath.Join(homeDir, filePath[2:])
+	}
+	return filepath.Abs(filePath)
+}
+
 func Load(filePath, homeDir string) (*kubeClientConfig.Config, error) {
 	kubeConfig := kubeClientConfig.Config{}
 
-	if strings.HasPrefix(filePath, "~/") {
-		filePath = filepath.Join(homeDir, filePath[2:])
+	filePath, err := ResolvePath(filePath, homeDir)
+	if err != nil {
+		return &kubeConfig, err
 	}
 
 	fileContent, err := os.ReadFile(filePath)
@@ -41,50 +49,59 @@ func Load(filePath, homeDir string) (*kubeClientConfig.Config, error) {
 	return &kubeConfig, nil
 }
 
-func SaveContextFile(fileName string, fileData []byte) error {
-	if err := securefs.EnsureDir(filepath.Dir(fileName)); err != nil {
+// SaveContextFile saves a generated kubeconfig below baseDir, and records its
+// namespace next to it. baseDir must exist and its mode is not changed.
+func SaveContextFile(baseDir, fileName string, fileData []byte) error {
+	name, err := filepath.Rel(baseDir, fileName)
+	if err != nil {
 		return err
 	}
-	lastNS := strings.TrimSuffix(filepath.Base(fileName), filepath.Ext(fileName))
-	if err := securefs.WriteFileAtomic(fileName, fileData, filePerm); err != nil {
+	if err := securefs.WriteFileAtomic(baseDir, name, fileData, filePerm); err != nil {
 		return err
 	}
-	lastNSPath := filepath.Join(filepath.Dir(fileName), "last-namespace")
-	return securefs.WriteFileAtomic(lastNSPath, []byte(lastNS), filePerm)
+	lastNS := strings.TrimSuffix(filepath.Base(name), filepath.Ext(name))
+	lastNSName := filepath.Join(filepath.Dir(name), lastNamespaceFile)
+	return securefs.WriteFileAtomic(baseDir, lastNSName, []byte(lastNS), filePerm)
 }
 
-var errExecPluginDisabled = errors.New("exec credential plugin requires --allow-exec")
-
-// GetNSList lists namespaces with a bounded context and explicit exec opt-in.
-func GetNSList(ctx context.Context, currentKonfigFile string, allowExec bool) (string, []string, error) {
-	configPath := currentKonfigFile
-	if strings.HasPrefix(configPath, "~/") {
-		homeDir, err := os.UserHomeDir()
-		if err != nil {
+// GetNSList returns the current namespace and the namespaces of the cluster.
+// The credentials of the current context must comply with policy.
+func GetNSList(ctx context.Context, currentKonfigFile string, policy CredentialPolicy) (string, []string, error) {
+	homeDir, err := os.UserHomeDir()
+	if err != nil {
+		return "", nil, err
+	}
+	configPath, err := ResolvePath(currentKonfigFile, homeDir)
+	if err != nil {
+		return "", nil, err
+	}
+	content, err := Load(configPath, homeDir)
+	if err != nil {
+		return "", nil, err
+	}
+	current, err := CurrentContext(content)
+	if err != nil {
+		return "", nil, err
+	}
+	timeout := requestTimeout
+	if user := findUser(content, current.Context.AuthInfo); user != nil {
+		if err := policy.checkExec(user); err != nil {
 			return "", nil, err
 		}
-		configPath = filepath.Join(homeDir, configPath[2:])
+		if user.AuthInfo.Exec != nil {
+			timeout = execRequestTimeout
+		}
 	}
-	raw, err := clientcmd.LoadFromFile(configPath)
+	// Inline the files here so that client-go never opens an unchecked path.
+	if err := InlineCurrentCredentials(content, filepath.Dir(configPath), policy); err != nil {
+		return "", nil, err
+	}
+	restConfig, err := newRESTConfig(content)
 	if err != nil {
 		return "", nil, err
 	}
-	current, ok := raw.Contexts[raw.CurrentContext]
-	if !ok || current == nil {
-		return "", nil, fmt.Errorf("current context %q not found", raw.CurrentContext)
-	}
-	if auth := raw.AuthInfos[current.AuthInfo]; auth != nil && auth.Exec != nil && !allowExec {
-		return "", nil, errExecPluginDisabled
-	}
-	if err := sanitizeClientConfig(raw, configPath, raw.CurrentContext); err != nil {
-		return "", nil, err
-	}
-	restConfig, err := clientcmd.NewDefaultClientConfig(*raw, &clientcmd.ConfigOverrides{}).ClientConfig()
-	if err != nil {
-		return "", nil, err
-	}
-	restConfig.Timeout = 10 * time.Second
-	requestCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	restConfig.Timeout = timeout
+	requestCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	clientset, err := kubernetes.NewForConfig(restConfig)
 	if err != nil {
@@ -98,5 +115,17 @@ func GetNSList(ctx context.Context, currentKonfigFile string, allowExec bool) (s
 	for _, item := range list.Items {
 		namespaces = append(namespaces, item.Name)
 	}
-	return current.Namespace, namespaces, nil
+	return current.Context.Namespace, namespaces, nil
+}
+
+func newRESTConfig(content *kubeClientConfig.Config) (*rest.Config, error) {
+	data, err := json.Marshal(content)
+	if err != nil {
+		return nil, err
+	}
+	raw, err := clientcmd.Load(data)
+	if err != nil {
+		return nil, err
+	}
+	return clientcmd.NewDefaultClientConfig(*raw, &clientcmd.ConfigOverrides{}).ClientConfig()
 }

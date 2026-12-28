@@ -9,13 +9,17 @@ import (
 	"github.com/spf13/cobra"
 )
 
+// wrapperTemplate runs msk-bin and applies its result. msk-bin writes the
+// kubeconfig path, prefixed with KUBECONFIGTOUSE:, to the file named by
+// MSK_REQID, or to stdout with --no-id. Any other output is printed unchanged.
 const wrapperTemplate = `
 msk() {
-  export MSK_REQID="$(msk-bin genid)"
+  MSK_REQID="$(msk-bin genid)" || { unset MSK_REQID; return 1; }
+  export MSK_REQID
   res=$(msk-bin "$@")
   msk_status=$?
   if [[ -n "${MSK_REQID:-}" && -f "${MSK_REQID}" ]]; then
-    file_res=$(cat "${MSK_REQID}")
+    file_res=$(cat "${MSK_REQID}") || msk_status=1
     if [[ -n "${file_res}" ]]; then
       res="${file_res}"
     fi
@@ -46,7 +50,7 @@ func shellWrapper(shellName string) (string, error) {
 
 // shellwrapperCmd represents the shellwrapper command
 var shellwrapperCmd = &cobra.Command{
-	Use:   "shellwrapper",
+	Use:   "shellwrapper [bash|zsh]",
 	Short: "Wrap a shell function around msk-bin",
 	Args:  cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
