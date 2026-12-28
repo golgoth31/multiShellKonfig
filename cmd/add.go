@@ -4,7 +4,6 @@ Copyright © 2023 NAME HERE <EMAIL ADDRESS>
 package cmd
 
 import (
-	"os"
 	"strings"
 	"uuid"
 
@@ -12,7 +11,6 @@ import (
 	"github.com/golgoth31/multiShellKonfig/pkg/konfig"
 	"github.com/rs/zerolog/log"
 	"github.com/spf13/cobra"
-	"gopkg.in/yaml.v3"
 )
 
 var (
@@ -57,13 +55,9 @@ var (
 				}
 				cfgData.Konfigs = append(cfgData.Konfigs, localConf)
 
-				cfgDataByte, err := yaml.Marshal(cfgData)
-				cobra.CheckErr(err)
-
-				log.Debug().Msgf("%s", cfgDataByte)
-
-				err = os.WriteFile(cfgFile, cfgDataByte, filePerm)
-				cobra.CheckErr(err)
+				if err := saveConfig(cfgFile, cfgData); err != nil {
+					cobra.CheckErr(err)
+				}
 			} else {
 				log.Info().Msg("path already exists in config")
 			}
