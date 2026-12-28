@@ -2,26 +2,35 @@ package konfig
 
 import (
 	"context"
-	"errors"
-	"io/fs"
+	"encoding/json"
 	"os"
-	"path"
 	"path/filepath"
 	"strings"
 
+	"github.com/golgoth31/multiShellKonfig/internal/securefs"
 	"github.com/rs/zerolog/log"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
 	kubeClientConfig "k8s.io/client-go/tools/clientcmd/api/v1"
 	"sigs.k8s.io/yaml"
 )
 
+// ResolvePath expands a leading "~/" and returns an absolute path.
+func ResolvePath(filePath, homeDir string) (string, error) {
+	if strings.HasPrefix(filePath, "~/") {
+		filePath = filepath.Join(homeDir, filePath[2:])
+	}
+	return filepath.Abs(filePath)
+}
+
 func Load(filePath, homeDir string) (*kubeClientConfig.Config, error) {
 	kubeConfig := kubeClientConfig.Config{}
 
-	if strings.HasPrefix(filePath, "~/") {
-		filePath = filepath.Join(homeDir, filePath[2:])
+	filePath, err := ResolvePath(filePath, homeDir)
+	if err != nil {
+		return &kubeConfig, err
 	}
 
 	fileContent, err := os.ReadFile(filePath)
@@ -40,67 +49,110 @@ func Load(filePath, homeDir string) (*kubeClientConfig.Config, error) {
 	return &kubeConfig, nil
 }
 
-func SaveContextFile(fileName string, fileData []byte) error {
-	// create directory for cluster:auth tupple
-	if _, err := os.Stat(path.Dir(fileName)); err != nil {
-		if errors.Is(err, fs.ErrNotExist) {
-			if errMkdir := os.MkdirAll(path.Dir(fileName), dirPerm); errMkdir != nil {
-				return errMkdir
-			}
-		}
-	}
-
-	lastNS := strings.TrimSuffix(path.Base(fileName), filepath.Ext(fileName))
-
-	if err := os.WriteFile(fileName, fileData, filePerm); err != nil {
+// SaveContextFile saves a generated kubeconfig below baseDir, and records its
+// namespace next to it. baseDir must exist and its mode is not changed.
+func SaveContextFile(baseDir, fileName string, fileData []byte) error {
+	name, err := filepath.Rel(baseDir, fileName)
+	if err != nil {
 		return err
 	}
-
-	if err := os.WriteFile(path.Dir(fileName)+"/last-namespace", []byte(lastNS), filePerm); err != nil {
+	if err := securefs.WriteFileAtomic(baseDir, name, fileData, filePerm); err != nil {
 		return err
 	}
-
-	return nil
+	lastNS := strings.TrimSuffix(filepath.Base(name), filepath.Ext(name))
+	lastNSName := filepath.Join(filepath.Dir(name), lastNamespaceFile)
+	return securefs.WriteFileAtomic(baseDir, lastNSName, []byte(lastNS), filePerm)
 }
 
-func GetNSList(currentKonfigFile string) (string, []string, error) {
-	// read current context
-	currentKonfig, err := clientcmd.LoadFromFile(currentKonfigFile)
+// SwitchNamespace copies the kubeconfig at configPath with namespace set on its
+// current context, and returns the path of the copy. The copy is written next to
+// the original, so relative paths used by other contexts stay valid.
+func SwitchNamespace(configPath, homeDir, namespace string, policy CredentialPolicy) (string, error) {
+	if err := ValidateNamespace(namespace); err != nil {
+		return "", err
+	}
+	configPath, err := ResolvePath(configPath, homeDir)
 	if err != nil {
-		log.Debug().Err(err).Msg("unable to get current context")
-
-		return "", []string{}, err
+		return "", err
 	}
-
-	config := clientcmd.NewDefaultClientConfig(*currentKonfig, &clientcmd.ConfigOverrides{})
-
-	// generate the rest client for the current context
-	restClient, errRestClient := config.ClientConfig()
-	if errRestClient != nil {
-		log.Debug().Err(errRestClient).Msg("unable to create kube client")
-
-		return "", []string{}, errRestClient
+	content, err := Load(configPath, homeDir)
+	if err != nil {
+		return "", err
 	}
-
-	// creates the clientset
-	clientset, errKube := kubernetes.NewForConfig(restClient)
-	if errKube != nil {
-		log.Debug().Err(errKube).Msg("unable to create kube client")
-
-		return "", []string{}, errKube
+	current, err := CurrentContext(content)
+	if err != nil {
+		return "", err
 	}
+	current.Context.Namespace = namespace
 
-	namespaceList, errNs := clientset.CoreV1().Namespaces().List(context.Background(), metav1.ListOptions{})
-	if errNs != nil {
-		log.Debug().Err(errNs).Msg("unable to get ns")
-
-		return "", []string{}, errNs
+	baseDir := filepath.Dir(configPath)
+	if err := inlineCurrentCredentials(content, baseDir, policy); err != nil {
+		return "", err
 	}
-
-	out := []string{}
-	for index := range namespaceList.Items {
-		out = append(out, namespaceList.Items[index].GetName())
+	data, err := json.Marshal(content)
+	if err != nil {
+		return "", err
 	}
+	filePath := filepath.Join(baseDir, namespace+".yaml")
+	return filePath, SaveContextFile(baseDir, filePath, data)
+}
 
-	return currentKonfig.Contexts[currentKonfig.CurrentContext].Namespace, out, nil
+// GetNSList returns the current namespace and the namespaces of the cluster.
+// The credentials of the current context must comply with policy.
+func GetNSList(ctx context.Context, currentKonfigFile string, policy CredentialPolicy) (string, []string, error) {
+	homeDir, err := os.UserHomeDir()
+	if err != nil {
+		return "", nil, err
+	}
+	configPath, err := ResolvePath(currentKonfigFile, homeDir)
+	if err != nil {
+		return "", nil, err
+	}
+	content, err := Load(configPath, homeDir)
+	if err != nil {
+		return "", nil, err
+	}
+	current, err := CurrentContext(content)
+	if err != nil {
+		return "", nil, err
+	}
+	timeout := requestTimeout
+	if user := findUser(content, current.Context.AuthInfo); user != nil {
+		if err := policy.checkExec(user); err != nil {
+			return "", nil, err
+		}
+		if user.AuthInfo.Exec != nil {
+			timeout = execRequestTimeout
+		}
+	}
+	// Inline the files here so that client-go never opens an unchecked path.
+	if err := inlineCurrentCredentials(content, filepath.Dir(configPath), policy); err != nil {
+		return "", nil, err
+	}
+	restConfig, err := newRESTConfig(content)
+	if err != nil {
+		return "", nil, err
+	}
+	restConfig.Timeout = timeout
+	clientset, err := kubernetes.NewForConfig(restConfig)
+	if err != nil {
+		return "", nil, err
+	}
+	list, err := clientset.CoreV1().Namespaces().List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return "", nil, err
+	}
+	namespaces := make([]string, 0, len(list.Items))
+	for _, item := range list.Items {
+		namespaces = append(namespaces, item.Name)
+	}
+	return current.Context.Namespace, namespaces, nil
+}
+
+func newRESTConfig(content *kubeClientConfig.Config) (*rest.Config, error) {
+	data, err := json.Marshal(content)
+	if err != nil {
+		return nil, err
+	}
+	return clientcmd.RESTConfigFromKubeConfig(data)
 }

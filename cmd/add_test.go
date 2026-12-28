@@ -16,6 +16,7 @@ current-context: test
 `
 
 func TestAddCmdGeneratesUUIDv4(t *testing.T) {
+	setupHome(t, fixtureKubeconfig)
 	homeDir := t.TempDir()
 	cfgPath := filepath.Join(homeDir, "config.yaml")
 	kubeconfigPath := filepath.Join(homeDir, "kubeconfig.yaml")
@@ -31,7 +32,9 @@ func TestAddCmdGeneratesUUIDv4(t *testing.T) {
 		Konfigs: []config.Konfig{{Path: "~/.kube/config", ID: existingID}},
 	}
 
-	addCmd.Run(addCmd, []string{kubeconfigPath})
+	if _, err := runCommand(t, addCmd, []string{kubeconfigPath}); err != nil {
+		t.Fatal(err)
+	}
 
 	data, err := os.ReadFile(cfgFile)
 	if err != nil {
@@ -71,6 +74,7 @@ func TestAddCmdGeneratesUUIDv4(t *testing.T) {
 }
 
 func TestAddCmdDoesNotDuplicatePath(t *testing.T) {
+	setupHome(t, fixtureKubeconfig)
 	homeDir := t.TempDir()
 	cfgPath := filepath.Join(homeDir, "config.yaml")
 	kubeconfigPath := filepath.Join(homeDir, "kubeconfig.yaml")
@@ -83,7 +87,9 @@ func TestAddCmdDoesNotDuplicatePath(t *testing.T) {
 	cfgFile = cfgPath
 	cfgData = config.Konfigs{}
 
-	addCmd.Run(addCmd, []string{kubeconfigPath})
+	if _, err := runCommand(t, addCmd, []string{kubeconfigPath}); err != nil {
+		t.Fatal(err)
+	}
 
 	var first config.Konfigs
 	if err := yaml.Unmarshal(mustReadFile(t, cfgFile), &first); err != nil {
@@ -92,7 +98,9 @@ func TestAddCmdDoesNotDuplicatePath(t *testing.T) {
 
 	// Reload from disk so the second run sees the entry already present.
 	cfgData = first
-	addCmd.Run(addCmd, []string{kubeconfigPath})
+	if _, err := runCommand(t, addCmd, []string{kubeconfigPath}); err != nil {
+		t.Fatal(err)
+	}
 
 	var second config.Konfigs
 	if err := yaml.Unmarshal(mustReadFile(t, cfgFile), &second); err != nil {

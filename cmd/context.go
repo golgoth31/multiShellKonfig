@@ -5,8 +5,6 @@ package cmd
 
 import (
 	"errors"
-	"os"
-	"strings"
 
 	"github.com/golgoth31/multiShellKonfig/internal/context"
 	"github.com/golgoth31/multiShellKonfig/pkg/konfig"
@@ -37,93 +35,66 @@ var (
 
 			return contextListString, cobra.ShellCompDirectiveNoFileComp
 		},
-		Run: func(cmd *cobra.Command, args []string) {
-			ctxObj, err := context.New(cfgData.Konfigs, homedir)
-			cobra.CheckErr(err)
-
-			ctxObj.MskReqID = os.Getenv("MSK_REQID")
-			if !noID && ctxObj.MskReqID == "" {
-				log.Fatal().Msg(errNoReqID.Error())
-			}
-
-			contextListString, err := ctxObj.GetContextList()
-			cobra.CheckErr(err)
-
-			log.Debug().Msgf("%d context(s) found", len(contextListString))
-
-			contextID := ""
-
-			if len(args) == 1 {
-				contextID = args[0]
-			} else {
-				switch len(contextListString) {
-				case 0:
-					log.Info().Msg("No context found")
-					os.Exit(0)
-				case 1:
-					log.Info().Msg("Only one context found, using it")
-					contextID = contextListString[0]
-				default:
-					var errContextID error
-
-					contextID, errContextID = shell.LoadList("context", "", contextListString)
-					cobra.CheckErr(errContextID)
-				}
-			}
-
-			curKonfig := konfig.Konfig{}
-
-			// extract context and file path from selection returned
-			contextSplit := strings.Split(contextID, "@")
-
-			if len(contextSplit) == 1 {
-				cobra.CheckErr(errors.New("context name badly formated"))
-			}
-
-			contextName := contextSplit[0]
-			log.Debug().Msgf("selected context: %s", contextName)
-
-			contextFilePath := contextSplit[1]
-			log.Debug().Msgf("selected file: %s", contextFilePath)
-
-			for _, konfigUnit := range ctxObj.KonfigList {
-				log.Debug().Msgf("%q", contextName)
-				log.Debug().Msgf("%q", contextFilePath)
-				log.Debug().Msgf("%s", konfigUnit.FilePath)
-
-				if konfigUnit.FilePath == contextFilePath {
-					curKonfig = *konfigUnit
-
-					break
-				}
-			}
-
-			if curKonfig.FileID == "" {
-				cobra.CheckErr(errors.New("konfig not found"))
-			}
-
-			filePath, fileData, err := curKonfig.Generate(contextName, cfgContextsPath)
-			cobra.CheckErr(err)
-
-			err = konfig.SaveContextFile(filePath, fileData)
-			cobra.CheckErr(err)
-
-			log.Debug().Msg("KUBECONFIGTOUSE:" + filePath)
-
-			if !noID {
-				err := os.WriteFile(
-					ctxObj.MskReqID,
-					[]byte("KUBECONFIGTOUSE:"+filePath),
-					filePerm,
-				)
-				cobra.CheckErr(err)
-			} else {
-				log.Info().Msg("KUBECONFIGTOUSE:" + filePath)
-			}
-		},
+		RunE: runContext,
 	}
 )
 
+func runContext(cmd *cobra.Command, args []string) error {
+	ctxObj, err := context.New(cfgData.Konfigs, homedir)
+	if err != nil {
+		return err
+	}
+
+	reqID, err := requestID()
+	if err != nil {
+		return err
+	}
+
+	contextListString, err := ctxObj.GetContextList()
+	if err != nil {
+		return err
+	}
+	log.Debug().Msgf("%d context(s) found", len(contextListString))
+	if len(contextListString) == 0 {
+		return errors.New("no context found")
+	}
+
+	contextID := ""
+	if len(args) == 1 {
+		contextID = args[0]
+	} else if len(contextListString) == 1 {
+		log.Info().Msg("Only one context found, using it")
+		contextID = contextListString[0]
+	} else {
+		contextID, err = shell.LoadList("context", "", contextListString)
+		if err != nil {
+			return err
+		}
+	}
+
+	curKonfig, contextName, err := ctxObj.ResolveContext(contextID)
+	if err != nil {
+		return err
+	}
+	log.Debug().Msgf("selected context: %s", contextName)
+	log.Debug().Msgf("selected file: %s", curKonfig.FilePath)
+
+	policy, err := credentialPolicy(cmd)
+	if err != nil {
+		return err
+	}
+	filePath, fileData, err := curKonfig.Generate(contextName, cfgContextsPath, policy)
+	if err != nil {
+		return err
+	}
+	if err := konfig.SaveContextFile(cfgContextsPath, filePath, fileData); err != nil {
+		return err
+	}
+
+	return emitKubeconfig(cmd, reqID, filePath)
+}
+
 func init() {
+	addCredentialFlags(contextCmd, "keep exec credential plugins in the generated kubeconfig (kubectl will run them)")
 	rootCmd.AddCommand(contextCmd)
 }

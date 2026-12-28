@@ -7,9 +7,10 @@ import (
 	"errors"
 	"io/fs"
 	"os"
-	"path"
+	"path/filepath"
 
 	"github.com/golgoth31/multiShellKonfig/internal/config"
+	"github.com/golgoth31/multiShellKonfig/internal/securefs"
 	"github.com/rs/zerolog"
 	"github.com/rs/zerolog/log"
 	"github.com/spf13/cobra"
@@ -19,6 +20,10 @@ import (
 var rootCmd = &cobra.Command{
 	Use:   "msk",
 	Short: "A brief description of your application",
+	PersistentPreRun: func(cmd *cobra.Command, _ []string) {
+		// Flags and arguments are valid here: later errors are not about usage.
+		cmd.SilenceUsage = true
+	},
 }
 
 // Execute adds all child commands to the root command and sets flags appropriately.
@@ -46,40 +51,43 @@ func initConfig() {
 	}
 	log.Logger = log.Output(zerolog.ConsoleWriter{Out: os.Stderr})
 
-	// Find home directory.
 	var err error
-
 	homedir, err = os.UserHomeDir()
 	cobra.CheckErr(err)
 
-	// Search config in home directory with name ".msk" (without extension).
-	cfgDir = homedir + "/.kube/msk"
-	cfgFile = cfgDir + "/config.yaml"
-	cfgContextsPath = cfgDir + "/contexts"
+	cfgDir = filepath.Join(homedir, ".kube", "msk")
+	cfgFile = filepath.Join(cfgDir, "config.yaml")
+	cfgContextsPath = filepath.Join(cfgDir, "contexts")
 
-	if _, errOsStat := os.Stat(cfgContextsPath); errOsStat != nil {
-		if errors.Is(errOsStat, fs.ErrNotExist) {
-			err = os.MkdirAll(cfgContextsPath, dirPerm)
-			cobra.CheckErr(err)
-		}
-	}
-
-	cfgDataByte, err := os.ReadFile(cfgFile)
-	if err != nil {
-		if _, errOsStat := os.Stat(path.Dir(cfgFile)); errOsStat != nil {
-			if errors.Is(errOsStat, fs.ErrNotExist) {
-				err = os.MkdirAll(path.Dir(cfgFile), dirPerm)
-				cobra.CheckErr(err)
-			}
-		}
-
-		cfgDataByte, err = yaml.Marshal(config.DefaultConfig)
-		cobra.CheckErr(err)
-
-		err = os.WriteFile(cfgFile, cfgDataByte, filePerm)
-		cobra.CheckErr(err)
-	}
-
-	err = yaml.Unmarshal(cfgDataByte, &cfgData)
+	cfgData, err = loadConfig(cfgFile, cfgContextsPath, os.ReadFile)
 	cobra.CheckErr(err)
+}
+
+func loadConfig(cfgFile, contextsPath string, readFile func(string) ([]byte, error)) (config.Konfigs, error) {
+	if err := securefs.EnsureDir(filepath.Dir(cfgFile), "."); err != nil {
+		return config.Konfigs{}, err
+	}
+	if err := securefs.EnsureDir(filepath.Dir(contextsPath), filepath.Base(contextsPath)); err != nil {
+		return config.Konfigs{}, err
+	}
+	data, err := readFile(cfgFile)
+	if errors.Is(err, fs.ErrNotExist) {
+		return config.DefaultConfig, saveConfig(cfgFile, config.DefaultConfig)
+	}
+	if err != nil {
+		return config.Konfigs{}, err
+	}
+	var result config.Konfigs
+	if err := yaml.Unmarshal(data, &result); err != nil {
+		return config.Konfigs{}, err
+	}
+	return result, nil
+}
+
+func saveConfig(cfgFile string, data config.Konfigs) error {
+	encoded, err := yaml.Marshal(data)
+	if err != nil {
+		return err
+	}
+	return securefs.WriteFileAtomic(filepath.Dir(cfgFile), filepath.Base(cfgFile), encoded, filePerm)
 }

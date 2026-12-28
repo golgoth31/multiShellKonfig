@@ -4,7 +4,6 @@ Copyright © 2023 NAME HERE <EMAIL ADDRESS>
 package cmd
 
 import (
-	"os"
 	"strings"
 	"uuid"
 
@@ -12,7 +11,6 @@ import (
 	"github.com/golgoth31/multiShellKonfig/pkg/konfig"
 	"github.com/rs/zerolog/log"
 	"github.com/spf13/cobra"
-	"gopkg.in/yaml.v3"
 )
 
 var (
@@ -21,7 +19,7 @@ var (
 		Short: "Add a new kubeconfig file to the list of known files",
 		Long:  ``,
 		Args:  cobra.ExactArgs(1),
-		Run: func(cmd *cobra.Command, args []string) {
+		RunE: func(cmd *cobra.Command, args []string) error {
 			log.Debug().Msgf("importing file: %s", args[0])
 
 			// read file to ensure it is available
@@ -48,8 +46,9 @@ var (
 			}
 
 			if add {
-				_, err := konfig.Load(path, homedir)
-				cobra.CheckErr(err)
+				if _, err := konfig.Load(path, homedir); err != nil {
+					return err
+				}
 
 				localConf := config.Konfig{
 					Path: path,
@@ -57,16 +56,12 @@ var (
 				}
 				cfgData.Konfigs = append(cfgData.Konfigs, localConf)
 
-				cfgDataByte, err := yaml.Marshal(cfgData)
-				cobra.CheckErr(err)
-
-				log.Debug().Msgf("%s", cfgDataByte)
-
-				err = os.WriteFile(cfgFile, cfgDataByte, filePerm)
-				cobra.CheckErr(err)
-			} else {
-				log.Info().Msg("path already exists in config")
+				return saveConfig(cfgFile, cfgData)
 			}
+
+			log.Info().Msg("path already exists in config")
+
+			return nil
 		},
 	}
 )

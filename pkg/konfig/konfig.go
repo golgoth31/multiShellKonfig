@@ -3,155 +3,129 @@ package konfig
 import (
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
 
+	"github.com/golgoth31/multiShellKonfig/internal/securefs"
 	"github.com/rs/zerolog/log"
+	"k8s.io/apimachinery/pkg/util/validation"
 	kubeClientConfig "k8s.io/client-go/tools/clientcmd/api/v1"
 )
 
-func (k *Konfig) readExternalData(fileDataPath string) ([]byte, error) {
-	homedir, err := os.UserHomeDir()
-	if err != nil {
-		log.Debug().Err(err).Msg("unable to get home dir")
-
-		return []byte{}, err
+// ValidateNamespace validates a Kubernetes namespace name.
+func ValidateNamespace(namespace string) error {
+	if len(validation.IsDNS1123Label(namespace)) > 0 {
+		return fmt.Errorf("invalid namespace %q", namespace)
 	}
-
-	filePath := k.FilePath
-	if strings.HasPrefix(filePath, "~/") {
-		filePath = filepath.Join(homedir, filePath[2:])
-	}
-
-	filePath = filepath.Dir(filePath) + "/" + fileDataPath
-
-	fileContent, err := os.ReadFile(filePath)
-	if err != nil {
-		log.Debug().Err(err).Msg("unable to read file")
-
-		return []byte{}, err
-	}
-
-	return fileContent, nil
+	return nil
 }
 
-func (k *Konfig) Generate(contextName, contextsPath string) (string, []byte, error) {
-	localContext := kubeClientConfig.NamedContext{}
+// ValidateFileID ensures an ID is a single safe path segment.
+func ValidateFileID(id string) error {
+	if id == "" || id == "." || id == ".." || strings.ContainsAny(id, `/\\`) {
+		return fmt.Errorf("invalid file ID %q", id)
+	}
+	return nil
+}
 
-	for _, c := range k.Content.Contexts {
-		if c.Name == contextName {
-			localContext = c
+// Generate builds a kubeconfig holding only contextName and returns
+// the path to save it to, below contextsPath. Credential files, including
+// tokenFile, are inlined as a snapshot: after a token rotation, the context
+// must be selected again.
+func (k *Konfig) Generate(contextName, contextsPath string, policy CredentialPolicy) (string, []byte, error) {
+	if k == nil || k.Content == nil {
+		return "", nil, errors.New("kubeconfig content is nil")
+	}
+	if err := ValidateFileID(k.FileID); err != nil {
+		return "", nil, err
+	}
 
-			break
+	sourceContext := findContext(k.Content, contextName)
+	if sourceContext == nil {
+		return "", nil, fmt.Errorf("context %q not found", contextName)
+	}
+	localContext := *sourceContext
+	if localContext.Context.Namespace != "" {
+		if err := ValidateNamespace(localContext.Context.Namespace); err != nil {
+			return "", nil, err
 		}
 	}
 
-	localContext.Context.Namespace = ""
-
-	auth := kubeClientConfig.NamedAuthInfo{}
-	for index := range k.Content.AuthInfos {
-		if k.Content.AuthInfos[index].Name == localContext.Context.AuthInfo {
-			auth = k.Content.AuthInfos[index]
-
-			if auth.AuthInfo.ClientCertificate != "" {
-				var err error
-
-				auth.AuthInfo.ClientCertificateData, err = k.readExternalData(auth.AuthInfo.ClientCertificate)
-				if err != nil {
-					return "", []byte{}, err
-				}
-
-				auth.AuthInfo.ClientCertificate = ""
-			}
-
-			if auth.AuthInfo.ClientKey != "" {
-				var err error
-
-				auth.AuthInfo.ClientKeyData, err = k.readExternalData(auth.AuthInfo.ClientKey)
-				if err != nil {
-					return "", []byte{}, err
-				}
-
-				auth.AuthInfo.ClientKey = ""
-			}
-
-			break
-		}
+	sourceUser := findUser(k.Content, localContext.Context.AuthInfo)
+	if sourceUser == nil {
+		return "", nil, fmt.Errorf("auth info %q not found", localContext.Context.AuthInfo)
+	}
+	sourceCluster := findCluster(k.Content, localContext.Context.Cluster)
+	if sourceCluster == nil {
+		return "", nil, fmt.Errorf("cluster %q not found", localContext.Context.Cluster)
+	}
+	// Work on copies so that inlined secrets do not leak into k.Content.
+	user, cluster := *sourceUser, *sourceCluster
+	if err := policy.checkExec(&user); err != nil {
+		return "", nil, err
+	}
+	homeDir, err := os.UserHomeDir()
+	if err != nil {
+		return "", nil, err
+	}
+	filePath, err := ResolvePath(k.FilePath, homeDir)
+	if err != nil {
+		return "", nil, err
+	}
+	baseDir := filepath.Dir(filePath)
+	if err := policy.inlineUser(&user, baseDir); err != nil {
+		return "", nil, err
+	}
+	if err := policy.inlineCluster(&cluster, baseDir); err != nil {
+		return "", nil, err
 	}
 
-	cluster := kubeClientConfig.NamedCluster{}
-	for index := range k.Content.Clusters {
-		if k.Content.Clusters[index].Name == localContext.Context.Cluster {
-			cluster = k.Content.Clusters[index]
-
-			if cluster.Cluster.CertificateAuthority != "" {
-				var err error
-
-				cluster.Cluster.CertificateAuthorityData, err = k.readExternalData(cluster.Cluster.CertificateAuthority)
-				if err != nil {
-					return "", []byte{}, err
-				}
-
-				cluster.Cluster.CertificateAuthority = ""
-			}
-
-			break
-		}
-	}
-
-	// build config file for context
 	newFile := kubeClientConfig.Config{
 		APIVersion:  k.Content.APIVersion,
 		Kind:        k.Content.Kind,
 		Preferences: k.Content.Preferences,
-		Clusters: []kubeClientConfig.NamedCluster{
-			cluster,
-		},
-		AuthInfos: []kubeClientConfig.NamedAuthInfo{
-			auth,
-		},
+		Clusters:    []kubeClientConfig.NamedCluster{cluster},
+		AuthInfos:   []kubeClientConfig.NamedAuthInfo{user},
 	}
-
-	// compute the sha of cluster/auth tupple
-	contextShaData, err := json.Marshal(newFile)
+	contextSHAData, err := json.Marshal(newFile)
 	if err != nil {
-		log.Debug().Err(err).Msg("cannot marshall config")
-
-		return "", []byte{}, err
+		return "", nil, err
 	}
-	contextSha := sha256.Sum256(contextShaData)
+	contextDir := filepath.Join(k.FileID, fmt.Sprintf("%x", sha256.Sum256(contextSHAData)))
 
-	if localContext.Context.Namespace == "" {
-		localContext.Context.Namespace = "default"
-	}
-
-	lastNS, err := os.ReadFile(contextsPath + "/" + k.FileID + "/" + fmt.Sprintf("%x", contextSha) + "/last-namespace")
+	localContext.Context.Namespace, err = lastNamespace(contextsPath, contextDir)
 	if err != nil {
-		log.Debug().Err(err).Msg("cannot read last-namespace file")
+		return "", nil, err
 	}
-
-	log.Debug().Msgf("last namespace: %s", lastNS)
-
-	if lastNS != nil {
-		localContext.Context.Namespace = string(lastNS)
-	}
-
-	// generate new current context
-	newFile.Contexts = []kubeClientConfig.NamedContext{
-		localContext,
-	}
+	newFile.Contexts = []kubeClientConfig.NamedContext{localContext}
 	newFile.CurrentContext = contextName
-
 	outFileData, err := json.Marshal(newFile)
 	if err != nil {
-		log.Debug().Err(err).Msg("cannot marshall config")
-
-		return "", []byte{}, err
+		return "", nil, err
 	}
+	return filepath.Join(contextsPath, contextDir, localContext.Context.Namespace+".yaml"), outFileData, nil
+}
 
-	outFileName := contextsPath + "/" + k.FileID + "/" + fmt.Sprintf("%x", contextSha) + "/" + localContext.Context.Namespace + ".yaml"
-
-	return outFileName, outFileData, nil
+// lastNamespace returns the namespace last used in contextDir. It is only a
+// cached preference, so a missing or invalid value falls back to the default.
+func lastNamespace(contextsPath, contextDir string) (string, error) {
+	name := filepath.Join(contextDir, lastNamespaceFile)
+	data, err := securefs.ReadFileWithin(contextsPath, name)
+	if errors.Is(err, fs.ErrNotExist) {
+		return defaultNamespace, nil
+	}
+	if err != nil {
+		return "", err
+	}
+	namespace := string(data)
+	if err := ValidateNamespace(namespace); err != nil {
+		log.Warn().Err(err).Msgf("ignoring %s, using namespace %q", filepath.Join(contextsPath, name), defaultNamespace)
+		return defaultNamespace, nil
+	}
+	log.Debug().Msgf("last namespace: %s", namespace)
+	return namespace, nil
 }
