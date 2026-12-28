@@ -4,6 +4,7 @@ Copyright © 2023 NAME HERE <EMAIL ADDRESS>
 package cmd
 
 import (
+	"fmt"
 	"os"
 
 	"github.com/golgoth31/multiShellKonfig/internal/context"
@@ -83,14 +84,13 @@ var (
 			log.Debug().Msg("KUBECONFIGTOUSE:" + filePath)
 
 			if !noID {
-				err := os.WriteFile(
-					ctxObj.MskReqID,
-					[]byte("KUBECONFIGTOUSE:"+filePath),
-					filePerm,
-				)
-				cobra.CheckErr(err)
+				if err := writeCommandResult(ctxObj.MskReqID, filePath); err != nil {
+					cobra.CheckErr(err)
+				}
 			} else {
-				log.Info().Msg("KUBECONFIGTOUSE:" + filePath)
+				if _, err := fmt.Fprintf(cmd.OutOrStdout(), "KUBECONFIGTOUSE:%s\n", filePath); err != nil {
+					cobra.CheckErr(err)
+				}
 			}
 		},
 	}

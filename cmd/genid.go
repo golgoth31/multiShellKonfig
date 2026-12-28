@@ -5,9 +5,7 @@ package cmd
 
 import (
 	"fmt"
-	"os"
 
-	"github.com/rs/zerolog/log"
 	"github.com/spf13/cobra"
 )
 
@@ -15,13 +13,14 @@ import (
 var genidCmd = &cobra.Command{
 	Use:   "genid",
 	Short: "Generate a uniq id used by the wrapper",
-	Run: func(cmd *cobra.Command, args []string) {
-		file, err := os.CreateTemp("/tmp/", "msk-")
+	Args:  cobra.NoArgs,
+	RunE: func(cmd *cobra.Command, args []string) error {
+		filename, err := newRequestFile()
 		if err != nil {
-			log.Error().Err(err).Msg("")
+			return err
 		}
-
-		fmt.Println(file.Name())
+		_, err = fmt.Fprintln(cmd.OutOrStdout(), filename)
+		return err
 	},
 }
 

@@ -96,11 +96,13 @@ var (
 
 			log.Debug().Msg("KUBECONFIGTOUSE:" + filePath)
 			if !noID {
-				if err := os.WriteFile(nsObj.MskReqID, []byte("KUBECONFIGTOUSE:"+filePath), filePerm); err != nil {
+				if err := writeCommandResult(nsObj.MskReqID, filePath); err != nil {
 					cobra.CheckErr(err)
 				}
 			} else {
-				log.Info().Msg("KUBECONFIGTOUSE:" + filePath)
+				if _, err := fmt.Fprintf(cmd.OutOrStdout(), "KUBECONFIGTOUSE:%s\n", filePath); err != nil {
+					cobra.CheckErr(err)
+				}
 			}
 		},
 	}
